@@ -1,0 +1,211 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0d1117">
+<title>MediaCast</title>
+<style>
+:root{color-scheme:dark;--bg:#0d1117;--card:#161b22;--line:#273040;--fg:#e6edf3;--mut:#8b98a9;--acc:#2f81f7;--acc2:#1f6feb;--field:#0a0e14;--btn:#21262d}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+[hidden]{display:none!important}
+body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.4 system-ui,sans-serif;
+  padding:max(16px,env(safe-area-inset-top)) max(16px,env(safe-area-inset-right)) max(24px,env(safe-area-inset-bottom)) max(16px,env(safe-area-inset-left))}
+main{max-width:520px;margin:auto}
+h1{font-size:20px;margin:0}
+h2{font-size:14px;margin:0}
+.sub{color:var(--mut);font-size:13px;margin:2px 0 14px}
+.dot{display:inline-block;width:9px;height:9px;border-radius:50%;background:#da3633;margin-right:8px}
+.dot.on{background:#2ea043}
+.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:16px;margin-bottom:12px}
+.title{font-size:17px;font-weight:600;overflow-wrap:anywhere;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+button{background:var(--btn);color:var(--fg);border:1px solid var(--line);border-radius:11px;font:inherit;min-height:46px;min-width:46px;padding:0 12px;cursor:pointer;touch-action:manipulation}
+button:active{opacity:.7}
+button:focus-visible,input:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
+.main{background:var(--acc2);border-color:var(--acc)}
+.keys{display:grid;grid-template-columns:repeat(5,1fr);gap:8px;margin-top:12px}
+.keys button{min-height:56px;padding:0;font-weight:600}
+svg{width:22px;height:22px;fill:currentColor;vertical-align:middle}
+.row{display:flex;align-items:center;gap:10px}
+.between{justify-content:space-between}
+.times{color:var(--mut);font-size:12px;font-variant-numeric:tabular-nums}
+input[type=range]{width:100%;height:36px;margin:4px 0 0;accent-color:var(--acc)}
+input[type=text]{width:100%;min-width:0;background:var(--field);border:1px solid var(--line);border-radius:11px;color:var(--fg);font-size:16px;padding:11px 12px}
+#pin{font-size:30px;letter-spacing:.3em;text-align:center;margin:16px 0 12px;font-variant-numeric:tabular-nums}
+.wide{width:100%}
+.plain{background:none;border:none;color:var(--mut)}
+.list{margin:8px -8px 0}
+.item{display:flex;align-items:center;gap:4px;border-radius:9px}
+.item .go{flex:1;min-width:0;text-align:left;background:none;border:none;padding:8px;overflow-wrap:anywhere}
+.item small{color:var(--mut);display:block}
+.dir{color:#e3b341;margin-right:6px}
+.path{color:var(--mut);font-size:12px;overflow-wrap:anywhere;flex:1}
+.empty{color:var(--mut);font-size:13px;padding:8px}
+.bad{color:#d29922;min-height:21px;font-size:13px}
+#toast{position:fixed;left:50%;bottom:max(20px,env(safe-area-inset-bottom));transform:translateX(-50%);background:#2b323b;border:1px solid #465367;border-radius:10px;padding:10px 16px;max-width:90vw;width:max-content;opacity:0;pointer-events:none;transition:opacity .2s}
+#toast.on{opacity:1}
+</style>
+</head>
+<body>
+<main>
+<h1><span class="dot" id="dot"></span>MediaCast</h1>
+<div class="sub" id="sub" role="status">Connecting…</div>
+
+<form class="card" id="login" hidden>
+  <h2><label for="pin">PIN</label></h2>
+  <div class="sub">Shown under Phone remote in MediaCast on the PC</div>
+  <input type="text" id="pin" inputmode="numeric" autocomplete="off" maxlength="7" required>
+  <button class="main wide">Connect</button>
+  <div class="bad" id="loginMsg" role="alert"></div>
+</form>
+
+<div id="app" hidden>
+  <section class="card">
+    <div class="title" id="title"></div>
+    <div class="sub" id="state" style="margin-bottom:4px"></div>
+    <input type="range" id="seek" min="0" value="0" aria-label="Position">
+    <div class="row between times"><span id="pos"></span><span id="dur"></span></div>
+    <div class="keys">
+      <button data-a="skip" data-v="-15" aria-label="Back 15 seconds">-15</button>
+      <button class="main" id="pp" data-a="playpause" aria-label="Play or pause"><svg viewBox="0 0 24 24"><path id="ppIcon" d="M7 4v16l13-8z"/></svg></button>
+      <button data-a="stop" aria-label="Stop"><svg viewBox="0 0 24 24"><path d="M6 6h12v12H6z"/></svg></button>
+      <button data-a="skip" data-v="15" aria-label="Forward 15 seconds">+15</button>
+      <button data-a="next" aria-label="Next"><svg viewBox="0 0 24 24"><path d="M5 5v14l10-7zM16 5h3v14h-3z"/></svg></button>
+    </div>
+  </section>
+
+  <section class="card row">
+    <button id="mute" aria-label="Mute"><svg viewBox="0 0 24 24"><path d="M4 9v6h4l5 5V4L8 9z"/><path id="wave" d="M15.5 8.5a5 5 0 010 7l1.4 1.4a7 7 0 000-9.8z"/></svg></button>
+    <input type="range" id="vol" min="0" max="100" aria-label="Volume" style="margin:0">
+    <span class="times" id="volNum" style="width:26px;text-align:right"></span>
+  </section>
+
+  <section class="card">
+    <div class="row between"><h2>Up next</h2><button class="plain" id="clear" data-a="clear">Clear</button></div>
+    <div class="list" id="queue"></div>
+    <label class="row between sub" style="margin:8px 0 0">Then play the next file in the folder <input type="checkbox" id="auto" style="width:22px;height:22px;accent-color:var(--acc)"></label>
+  </section>
+
+  <section class="card">
+    <h2>Files on the PC</h2>
+    <div class="row" style="margin-top:8px"><button id="up" aria-label="Folder up"><svg viewBox="0 0 24 24"><path d="M12 4l-8 8h5v8h6v-8h5z"/></svg></button><div class="path" id="path"></div></div>
+    <div class="list" id="files"></div>
+    <form class="row" id="linkForm" style="margin-top:12px"><input type="text" id="link" inputmode="url" autocapitalize="off" autocomplete="off" placeholder="Or paste a link" aria-label="Link"><button class="main">Cast</button></form>
+  </section>
+</div>
+</main>
+<div id="toast" role="status"></div>
+
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+let S = {}, folder = null, lastMessage = null, dragging = null, queueKey = "", timer;
+
+function toast(t){ const e=$("toast"); e.textContent=t; e.classList.add("on"); clearTimeout(toast.t); toast.t=setTimeout(()=>e.classList.remove("on"),3000); }
+function clock(s){ s=Math.max(0,s|0); const p=n=>String(n).padStart(2,"0"), h=s/3600|0; return (h?h+":":"")+p((s%3600)/60|0)+":"+p(s%60); }
+function show(signedIn){ $("app").hidden=!signedIn; $("login").hidden=signedIn; }
+
+async function call(url, form){
+  const o = form ? {method:"POST", headers:{"X-MediaCast":"1"}, body:new URLSearchParams(form)} : {};
+  const r = await fetch(url, o), j = await r.json();
+  if (r.status===401) { show(false); $("sub").textContent="Enter the PIN to connect"; throw 401; }
+  return {ok:r.ok, status:r.status, ...j};
+}
+async function act(a, v="", t=""){
+  try { const r=await call("/api/do",{a,v,t}); if(!r.ok) toast(r.error||"That didn't work"); else setTimeout(poll,250); return r.ok; }
+  catch(e){ if(e!==401) toast("Can't reach MediaCast on the PC"); }
+}
+
+function button(cls, label, text, fn){ const b=document.createElement("button"); b.className=cls; if(label) b.setAttribute("aria-label",label); b.textContent=text; b.onclick=fn; return b; }
+function item(...kids){ const d=document.createElement("div"); d.className="item"; d.append(...kids); return d; }
+function empty(t){ const d=document.createElement("div"); d.className="empty"; d.textContent=t; return d; }
+
+function render(){
+  $("dot").classList.toggle("on",S.online);
+  $("sub").textContent = S.device + (S.online ? "" : S.searching ? " · searching…" : " · not reachable");
+  const playing=S.state==="PLAYING"||S.state==="TRANSITIONING", paused=S.state==="PAUSED_PLAYBACK";
+  $("title").textContent = S.online && S.title || "Nothing playing";
+  $("state").textContent = S.casting||S.state==="TRANSITIONING" ? "Loading…" : !S.online ? "" : playing ? "Playing" : paused ? "Paused" : S.state==="STOPPED" ? "Stopped" : "Idle";
+  $("ppIcon").setAttribute("d", playing ? "M6 4h4v16H6zM14 4h4v16h-4z" : "M7 4v16l13-8z");
+  $("seek").disabled = !(S.online && S.dur>0 && (playing||paused));
+  if (dragging!=="seek"){ $("seek").max=S.dur||1; $("seek").value=S.pos; $("pos").textContent=clock(S.pos); }
+  $("dur").textContent = S.dur>0 ? clock(S.dur) : playing ? "live" : "--:--";
+  $("vol").disabled=S.volume<0;
+  if (dragging!=="vol"){ $("vol").value=Math.max(0,S.volume); $("volNum").textContent=S.volume<0?"--":S.volume; }
+  $("mute").style.color=S.mute?"#d29922":""; $("mute").setAttribute("aria-pressed",S.mute); $("wave").style.display=S.mute?"none":"";
+  $("auto").checked=S.autoNext; $("clear").hidden=!S.queue.length;
+  const key=JSON.stringify(S.queue);
+  if (key!==queueKey){
+    queueKey=key;
+    $("queue").replaceChildren(...(S.queue.length ? S.queue.map((t,i)=>item(
+      button("go","",(i+1)+".  "+t,()=>act("playqueued",i,t)), button("plain","Remove "+t,"✕",()=>act("remove",i,t)))) : [empty("Queue is empty. Use + on a file to add it.")]));
+  }
+  if (lastMessage!==null && S.messageId!==lastMessage) toast(S.message);
+  lastMessage=S.messageId;
+}
+
+async function poll(){
+  clearTimeout(timer);
+  if (!document.hidden) try {
+    S=await call("/api/status");
+    const first=$("app").hidden;
+    show(true); render();
+    if (first) browse(localStorage.folder);
+  } catch(e){
+    if (e===401) return;                     // wait for the PIN
+    $("dot").classList.remove("on"); $("sub").textContent="Can't reach MediaCast. Is it open on the PC?";
+  }
+  timer=setTimeout(poll,1000);
+}
+
+async function browse(path){
+  $("files").replaceChildren(empty("Opening…"));
+  try {
+    const r=await call("/api/browse"+(path===undefined?"":"?path="+encodeURIComponent(path)));
+    if (!r.ok) { if (path!=="") return browse(""); throw 0; }
+    folder=r; if (!r.error) localStorage.folder=r.path;
+    $("path").textContent=r.path||"This PC"; $("up").disabled=!r.path;
+    const rows=r.rows.map(f=>{
+      const go=button("go","","",()=>f.dir ? browse(f.path) : act("cast","",f.path).then(ok=>{ if(ok){ toast("Casting "+f.name); scrollTo({top:0,behavior:"smooth"}); } }));
+      if (f.dir){ const i=document.createElement("span"); i.className="dir"; i.textContent="▸"; go.append(i); }
+      go.append(f.name);
+      if (f.dir) return item(go);
+      const s=document.createElement("small"); s.textContent=f.size>=2**30?(f.size/2**30).toFixed(1)+" GB":Math.max(1,Math.round(f.size/2**20))+" MB"; go.append(s);
+      return item(go, button("","Add "+f.name+" to queue","+",()=>act("enqueue","",f.path).then(ok=>ok&&toast("Added to queue"))));
+    });
+    $("files").replaceChildren(...(rows.length?rows:[empty(r.error||"No media files or folders here")]));
+  } catch(e){ if(e!==401) $("files").replaceChildren(empty("Can't open this folder right now")); }
+}
+
+document.querySelectorAll("[data-a]").forEach(b=>b.onclick=()=>act(b.dataset.a,b.dataset.v));
+$("mute").onclick=()=>act("mute",S.mute?0:1);
+$("auto").onchange=e=>act("autonext",e.target.checked?1:0);
+$("up").onclick=()=>browse(folder?folder.parent:"");
+$("seek").oninput=e=>{ dragging="seek"; $("pos").textContent=clock(e.target.value); };
+$("seek").onchange=async e=>{ await act("seek",e.target.value); dragging=null; };
+$("vol").oninput=e=>{ dragging="vol"; $("volNum").textContent=e.target.value; };
+$("vol").onchange=async e=>{ await act("volume",e.target.value); setTimeout(()=>dragging=null,400); };
+$("linkForm").onsubmit=async e=>{ e.preventDefault(); const t=$("link").value.trim(); if(t && await act("cast","",t)){ toast("Casting…"); $("link").value=""; } };
+async function signIn(pin){
+  try {
+    const r=await call("/api/login",{pin});
+    $("pin").value="";
+    $("loginMsg").textContent = r.ok ? "" : r.status===429 ? "Too many wrong PINs. Try again in "+(r.wait>90?Math.ceil(r.wait/60)+" minutes":r.wait+" seconds")+"." : "Wrong PIN. "+r.left+(r.left===1?" try":" tries")+" left.";
+    if (r.ok) poll();
+  } catch(e){ $("loginMsg").textContent="Can't reach MediaCast on the PC"; }
+}
+$("login").onsubmit=e=>{ e.preventDefault(); signIn($("pin").value.replace(/\D/g,"")); };
+// Scanning the QR code brings the PIN after the #. Take it out of the address
+// bar and history at once, and use it only if this phone isn't signed in yet.
+async function open(){
+  const pin=/^#(\d{6})$/.exec(location.hash);
+  if (pin) history.replaceState(null,"","/");
+  await poll();
+  if (pin && !$("login").hidden) signIn(pin[1]);
+}
+addEventListener("hashchange",open);
+document.addEventListener("visibilitychange",()=>{ if(!document.hidden && $("login").hidden) poll(); });
+open();
+</script>
+</body>
+</html>

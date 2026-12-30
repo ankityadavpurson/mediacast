@@ -1,6 +1,7 @@
 // The MediaCast window: drawn with Direct2D, plus one native text box.
 #include "browser.h"
-#include "engine.h"
+#include "qr.h"
+#include "remote.h"
 #include "util.h"
 #include <commctrl.h>
 #include <d2d1.h>
@@ -9,6 +10,7 @@
 #include <shellapi.h>
 #include <windowsx.h>
 #include <wrl/client.h>
+#include <cmath>
 #include <map>
 #include <memory>
 using Microsoft::WRL::ComPtr;
@@ -16,7 +18,8 @@ using Microsoft::WRL::ComPtr;
 namespace {
 enum : UINT { WM_ENGINE = WM_APP + 1, WM_TOAST, WM_LISTING, WM_FILES };
 enum Id { None, Reconnect, Back, Play, Stop, Forward, Next, SeekBar, Mute, Volume, CastBtn, Up, Refresh,
-          FileRow, FileAdd, FileScroll, QueueRow, QueueRemove, QueueClear, AutoNext };
+          FileRow, FileAdd, FileScroll, QueueRow, QueueRemove, QueueClear, AutoNext,
+          RemoteBtn, PanelBody, PanelClose, RemoteSwitch, RemoteNewPin };
 constexpr UINT_PTR kToastTimer = 1;
 constexpr UINT kBg = 0x0d1117, kCard = 0x161b22, kLine = 0x273040, kText = 0xe6edf3, kMuted = 0x8b98a9, kAccent = 0x2f81f7,
                kAccentDark = 0x1f6feb, kOk = 0x2ea043, kBad = 0xda3633, kWarn = 0xd29922, kField = 0x0a0e14, kButton = 0x21262d, kHover = 0x1b2230;
@@ -38,6 +41,8 @@ const wchar_t* iconFont = L"Segoe Fluent Icons";
 
 Engine engine;
 Browser browser;
+RemoteServer remote(engine);
+bool remotePanel = false, testBox = false;
 Snapshot S;
 Listing L;
 bool loading = true;
@@ -102,6 +107,8 @@ std::wstring sizeText(unsigned long long n) {
     else swprintf_s(b, L"%.0f MB", std::max(1.0, n / 1048576.0));
     return b;
 }
+
+void toggleSwitch(D2D1_RECT_F r, bool on, bool h);
 
 // ---- layout and painting -----------------------------------------------------
 struct Layout { D2D1_RECT_F player, volume, queue, cast, field; };
@@ -184,9 +191,7 @@ void paintQueue(D2D1_RECT_F r) {
     // Footer switch
     auto sw = rc(right - 38, r.bottom - 34, 38, 20);
     text(L"Then play the next file in the folder", rc(x, r.bottom - 34, right - x - 48, 20), 12.5f, kMuted);
-    fill(sw, S.autoNext ? kAccentDark : kButton, 10);
-    outline(sw, S.autoNext || isHover(AutoNext) ? kAccent : kLine, 10);
-    rt->FillEllipse({{S.autoNext ? sw.right - 10 : sw.left + 10, sw.top + 10}, 6, 6}, color(kText));
+    toggleSwitch(sw, S.autoNext, isHover(AutoNext));
     hot({x, r.bottom - 38, right, r.bottom - 10}, AutoNext);
 
     queueArea = {r.left + 8, r.top + 38, r.right - 8, r.bottom - 42};
@@ -267,6 +272,53 @@ void paintCast(D2D1_RECT_F r, D2D1_RECT_F field) {
     }
 }
 
+void toggleSwitch(D2D1_RECT_F r, bool on, bool h) {
+    fill(r, on ? kAccentDark : kButton, 10);
+    outline(r, on || h ? kAccent : kLine, 10);
+    rt->FillEllipse({{on ? r.right - 10 : r.left + 10, r.top + 10}, 6, 6}, color(kText));
+}
+void paintRemotePanel(float W, float H) {
+    fill(rc(0, 0, W, H), 0x000000, 0, .6f);
+    hots.clear();                       // nothing behind the panel reacts
+    hot(rc(0, 0, W, H), PanelClose);
+    bool on = remote.running();
+    float pw = on ? 580.f : 400.f;
+    auto r = rc((W - pw) / 2, 84, pw, on ? 330.f : 150.f);
+    fill(r, kCard, 14); outline(r, 0x465367, 14);
+    hot(r, PanelBody);
+    float x = r.left + 22;
+    text(L"Phone remote", rc(x, r.top + 16, 200, 28), 17, kText, Bold);
+    smallIcon(rc(r.right - 44, r.top + 16, 28, 28), PanelClose, 1, L"\xE711");
+    text(L"Control MediaCast from a phone on this Wi-Fi", rc(x, r.top + 56, 306, 20), 13, kMuted);
+    toggleSwitch(rc(r.right - 60, r.top + 56, 38, 20), on, isHover(RemoteSwitch));
+    hot({x, r.top + 50, r.right - 16, r.top + 82}, RemoteSwitch);
+    if (!on) {
+        text(L"Off. Phones can't connect.", rc(x, r.top + 98, 356, 20), 13, kMuted);
+        return;
+    }
+    std::string pin = remote.pin(), ip = localIpFor(S.host.empty() ? "192.168.1.1" : toUtf8(S.host));
+    std::string url = "http://" + ip + ":" + std::to_string(remote.port());
+
+    // The PIN follows a #, which browsers keep to themselves, so it is never sent in an address.
+    auto code = qrCode(url + "/#" + pin);
+    float cell = std::floor(5 * scale) / scale, side = cell * (code.size() + 8);   // whole pixels, with the white margin scanners need
+    float qx = std::round((x + 91 - side / 2) * scale) / scale, qy = std::round((r.top + 96) * scale) / scale;
+    fill(rc(qx, qy, side, side), 0xffffff, 8);
+    rt->SetAntialiasMode(D2D1_ANTIALIAS_MODE_ALIASED);
+    for (size_t cy = 0; cy < code.size(); cy++) for (size_t cx = 0; cx < code.size(); cx++)
+        if (code[cy][cx]) fill(rc(qx + (cx + 4) * cell, qy + (cy + 4) * cell, cell, cell), 0x000000);
+    rt->SetAntialiasMode(D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+    text(L"Scan with the phone's camera", rc(x - 10, r.top + 290, 202, 20), 13, kText, Center);
+
+    float tx = x + 214, tw = r.right - 22 - tx;
+    text(L"Or open this address", rc(tx, r.top + 98, tw, 20), 13, kMuted);
+    text(toWide(url), rc(tx, r.top + 120, tw, 32), 20, kText, Bold);
+    text(L"and enter this PIN", rc(tx, r.top + 164, tw, 20), 13, kMuted);
+    text(toWide(pin.substr(0, 3) + " " + pin.substr(3)), rc(tx, r.top + 184, tw, 44), 32, kText, Bold);
+    button(rc(tx, r.top + 246, 110, 34), RemoteNewPin, L"New PIN", 13, 0);
+    text(L"Signs out every phone", rc(tx + 122, r.top + 246, tw - 122, 34), 12.5f, kMuted);
+}
+
 void paint() {
     PAINTSTRUCT ps;
     BeginPaint(hwnd, &ps);
@@ -287,11 +339,14 @@ void paint() {
         rt->FillEllipse({{29, 30}, 5, 5}, color(S.online ? kOk : S.searching ? kWarn : kBad));
         text(L"MediaCast", rc(44, 14, 300, 32), 22, kText, Bold);
         text(S.device + (S.online ? L" \x00B7 " + S.host : S.searching ? L" \x00B7 searching\x2026" : L" \x00B7 not reachable"), rc(20, 44, W - 40, 20), 12.5f, kMuted);
-        if (!S.online && !S.searching) button(rc(W - 130, 20, 110, 32), Reconnect, L"Reconnect", 13, 0);
+        if (!S.online && !S.searching) button(rc(W - 270, 20, 110, 32), Reconnect, L"Reconnect", 13, 0);
+        button(rc(W - 150, 20, 130, 32), RemoteBtn, L"Phone remote", 13, 0);
+        if (remote.running()) rt->FillEllipse({{W - 138, 36}, 3.5f, 3.5f}, color(kOk));
         paintPlayer(l.player);
         paintVolume(l.volume);
         paintQueue(l.queue);
         paintCast(l.cast, l.field);
+        if (remotePanel) paintRemotePanel(W, H);
         if (!toast.empty()) {
             float w = std::min(W - 40, 40 + toast.size() * 7.4f);
             auto t = rc((W - w) / 2, H - 62, w, 38);
@@ -332,12 +387,34 @@ int seekAt(float x) { return (int)(std::clamp((x - seekRect.left) / (seekRect.ri
 int volumeAt(float x) { return (int)(std::clamp((x - volRect.left) / (volRect.right - volRect.left), 0.f, 1.f) * 100 + .5f); }
 void setVolume(int v) { S.volume = std::clamp(v, 0, 100); engine.setVolume(S.volume); redraw(); }
 
+void showRemotePanel(bool on) {
+    remotePanel = on;
+    ShowWindow(edit, on ? SW_HIDE : SW_SHOW);   // the native box would show through
+    SetFocus(hwnd);
+    redraw();
+}
+void toggleRemote() {
+    if (!remote.running()) {
+        if (!remote.start(testBox)) showToast(L"Could not start the phone remote");
+    } else {
+        remote.stop();
+        auto c = engine.remote();
+        c.on = false;
+        engine.setRemote(c);
+    }
+    redraw();
+}
+
 Hot hitTest(float x, float y) {
     for (auto i = hots.rbegin(); i != hots.rend(); ++i) if (in(i->r, x, y)) return *i;
     return {{}, None, -1};
 }
 void click(const Hot& h) {
     switch (h.id) {
+        case RemoteBtn: showRemotePanel(true); break;
+        case PanelClose: showRemotePanel(false); break;
+        case RemoteSwitch: toggleRemote(); break;
+        case RemoteNewPin: remote.newPin(); showToast(L"New PIN set"); break;
         case Reconnect: engine.reconnect(); break;
         case Back: engine.seekBy(-15); break;
         case Forward: engine.seekBy(15); break;
@@ -366,6 +443,7 @@ void drag(float x, float y) {
     redraw();
 }
 void key(WPARAM k) {
+    if (remotePanel) { if (k == VK_ESCAPE) showRemotePanel(false); return; }
     int page = std::max(1, (int)((fileArea.bottom - fileArea.top) / kRowH) - 1);
     if (GetKeyState(VK_CONTROL) < 0) {
         if (k == 'V') { SetFocus(edit); SendMessageW(edit, EM_SETSEL, 0, -1); SendMessageW(edit, WM_PASTE, 0, 0); }
@@ -473,6 +551,7 @@ LRESULT CALLBACK wndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
         POINT p{GET_X_LPARAM(l), GET_Y_LPARAM(l)};
         ScreenToClient(h, &p);
         float px = p.x / scale, py = p.y / scale, d = -GET_WHEEL_DELTA_WPARAM(w) / 120.f * 3;
+        if (remotePanel) return 0;
         if (in(fileArea, px, py)) fileScroll += d * kRowH;
         else if (in(queueArea, px, py)) queueScroll += d * kQueueRowH;
         else if (hover.id == Volume && S.volume >= 0) setVolume(S.volume - (int)(d / 3 * 2));
@@ -532,16 +611,23 @@ LRESULT CALLBACK wndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
         PostQuitMessage(0);
         return 0;
     }
-    case WM_ENDSESSION: if (w) engine.stop(); return 0;
+    case WM_ENDSESSION: if (w) { remote.stop(); engine.stop(); } return 0;
     }
     return DefWindowProcW(h, m, w, l);
 }
 }  // namespace
 
 int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
+    // MediaCast.exe --box <description url>  uses that box instead of searching (for testing).
+    std::string box;
+    int argc;
+    wchar_t** argv = CommandLineToArgvW(GetCommandLineW(), &argc);
+    if (argc >= 3 && !wcscmp(argv[1], L"--box")) box = toUtf8(argv[2]);
+    LocalFree(argv);
+    testBox = !box.empty();   // may run beside the real app, and stays off the network
     CreateMutexW(nullptr, FALSE, L"MediaCastNative");
-    if (GetLastError() == ERROR_ALREADY_EXISTS) {   // launched twice: show the open window
-        if (HWND w = FindWindowW(L"MediaCastWindow", nullptr)) { if (IsIconic(w)) ShowWindow(w, SW_RESTORE); SetForegroundWindow(w); }
+    if (!testBox && GetLastError() == ERROR_ALREADY_EXISTS) {   // launched twice: show the open window
+        if (HWND w = FindWindowW(L"MediaCastWindow", L"MediaCast")) { if (IsIconic(w)) ShowWindow(w, SW_RESTORE); SetForegroundWindow(w); }
         return 0;
     }
     WSADATA wd;
@@ -558,12 +644,6 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
         if (!found) iconFont = L"Segoe MDL2 Assets";
     }
 
-    // MediaCast.exe --box <description url>  uses that box instead of searching (for testing).
-    std::string box;
-    int argc;
-    wchar_t** argv = CommandLineToArgvW(GetCommandLineW(), &argc);
-    if (argc >= 3 && !wcscmp(argv[1], L"--box")) box = toUtf8(argv[2]);
-    LocalFree(argv);
 
     engine.onChange = [] { PostMessageW(hwnd, WM_ENGINE, 0, 0); };
     engine.onMessage = [](const std::wstring& s) { PostMessageW(hwnd, WM_TOAST, 0, (LPARAM) new std::wstring(s)); };
@@ -579,7 +659,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
     wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
     wc.lpszClassName = L"MediaCastWindow";
     RegisterClassExW(&wc);
-    hwnd = CreateWindowExW(WS_EX_ACCEPTFILES, wc.lpszClassName, L"MediaCast", WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
+    hwnd = CreateWindowExW(WS_EX_ACCEPTFILES, wc.lpszClassName, testBox ? L"MediaCast (test)" : L"MediaCast", WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
                            CW_USEDEFAULT, CW_USEDEFAULT, 100, 100, nullptr, nullptr, inst, nullptr);
     if (!hwnd) return 1;
     scale = GetDpiForWindow(hwnd) / 96.f;
@@ -601,11 +681,13 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
     placeEdit();
     ShowWindow(hwnd, show);
     SetFocus(hwnd);
+    if (engine.remote().on && !remote.start(testBox)) showToast(L"Could not start the phone remote");
     browser.start();
     browser.open(engine.lastDir());
 
     MSG msg;
     while (GetMessageW(&msg, nullptr, 0, 0) > 0) { TranslateMessage(&msg); DispatchMessageW(&msg); }
+    remote.stop();
     engine.stop();
     browser.stop();
     logLine("closed");

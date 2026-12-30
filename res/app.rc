@@ -1,6 +1,7 @@
 #include <winver.h>
 1 ICON "app.ico"
 1 24 "app.manifest"
+2 10 "remote.html"
 1 VERSIONINFO
 FILEVERSION 1,0,0,0
 PRODUCTVERSION 1,0,0,0

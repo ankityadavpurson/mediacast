@@ -1,5 +1,7 @@
 #include "../src/dlna.h"
 #include "../src/mediaserver.h"
+#include "../src/qr.h"
+#include "../src/remote.h"
 #include "../src/settings.h"
 #include "../src/util.h"
 #include <cstdio>
@@ -39,7 +41,19 @@ int main() {
         "</serviceList></device></root>");
     CHECK(d && d->name == "Jio & Co" && d->host == "1.2.3.4" && d->avtUrl == "http://1.2.3.4:2870/A/c" && d->rcUrl == "http://1.2.3.4:2870/R/c");
 
+    auto ip = [](const char* s) { in_addr a; inet_pton(AF_INET, s, &a); return a; };
+    CHECK(isHomeAddress(ip("192.168.1.9")) && isHomeAddress(ip("172.31.0.1")) && isHomeAddress(ip("127.0.0.1")));
+    CHECK(!isHomeAddress(ip("8.8.8.8")) && !isHomeAddress(ip("172.32.0.1")) && !isHomeAddress(ip("100.119.130.108")));
+    CHECK(isAddressHost("192.168.1.6:8180") && isAddressHost("localhost:8180") && !isAddressHost("evil.example:8180") && !isAddressHost(""));
+    CHECK(isLocalPath(L"X:\\a") && !isLocalPath(L"\\\\srv\\share\\a") && !isLocalPath(L"\\\\?\\C:\\a") && !isLocalPath(L"X:"));
+    auto form = parseForm("a=cast&t=X%3A%5CTom+%26+J%C3%A9%25.mp4&v=&bad=%zz");
+    CHECK(form["a"] == "cast" && form["t"] == "X:\\Tom & J\xC3\xA9%.mp4" && form["v"] == "" && form["bad"] == "%zz");
+    CHECK(jsonText(std::string("a\"\\\n")) == "\"a\\\"\\\\\\u000a\"");
+
+    CHECK(qrCode("http://192.168.100.100:8189/#123456").size() == 29 && qrCode(std::string(42, 'x')).size() == 29 && qrCode(std::string(43, 'x')).empty());
+
     Settings a, b;
+    a.remote = {true, "012345", {std::string(32, 'a'), std::string(32, 'b')}};
     std::wstring hindi = L"X:\\\x092B\x093F\x0932\x094D\x092E = 1.mkv", f = exeDir() + L"\\unit-test.ini";
     a.lastDir = L"X:\\a=b"; a.autoNext = false; a.x = -5; a.y = 6; a.w = 700; a.h = 800;
     a.remember(hindi, 600, 6000);
@@ -48,6 +62,7 @@ int main() {
     CHECK(a.resume.size() == 1 && a.save(f));
     b.load(f);
     DeleteFileW(f.c_str());
+    CHECK(b.remote.on && b.remote.pin == "012345" && b.remote.sessions == a.remote.sessions);
     CHECK(b.lastDir == a.lastDir && !b.autoNext && b.x == -5 && b.h == 800 && b.resume.count(hindi) && b.resume[hindi].pos == 600);
     puts(bad ? "FAILED" : "all unit checks passed");
     return bad != 0;

@@ -8,7 +8,8 @@ add_compile_definitions(UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN _WIN32_WIN
 add_compile_options(/utf-8 /W4 /permissive- /EHsc)
 set(CMAKE_RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR})
 
-add_library(core STATIC src/util.cpp src/dlna.cpp src/mediaserver.cpp src/probe.cpp src/settings.cpp src/engine.cpp src/browser.cpp)
+add_library(core STATIC src/util.cpp src/dlna.cpp src/mediaserver.cpp src/probe.cpp src/settings.cpp src/engine.cpp src/browser.cpp src/remote.cpp src/qr.cpp)
+set_source_files_properties(res/app.rc PROPERTIES OBJECT_DEPENDS ${CMAKE_SOURCE_DIR}/res/remote.html)
 target_link_libraries(core PUBLIC ws2_32 winhttp iphlpapi bcrypt shlwapi mfplat mfreadwrite mfuuid propsys ole32 mpr)
 
 add_executable(MediaCast WIN32 src/main.cpp res/app.rc)

@@ -115,6 +115,11 @@ void Engine::setLastDir(const std::wstring& d) {
     { std::lock_guard g(m_); if (settings_.lastDir == d) return; settings_.lastDir = d; }
     post([this] { save(); });
 }
+RemoteConfig Engine::remote() { std::lock_guard g(m_); return settings_.remote; }
+void Engine::setRemote(const RemoteConfig& c) {
+    { std::lock_guard g(m_); settings_.remote = c; }
+    post([this] { save(); });
+}
 void Engine::windowRect(int& x, int& y, int& w, int& h) {
     std::lock_guard g(m_);
     x = settings_.x; y = settings_.y; w = settings_.w; h = settings_.h;

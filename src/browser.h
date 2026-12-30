@@ -7,6 +7,8 @@
 struct Row { std::wstring name, path; bool dir = false; unsigned long long size = 0; };
 struct Listing { std::wstring path, error; std::vector<Row> rows; };   // empty path = drives
 
+Listing* listFolder(const std::wstring& path);   // blocks; caller owns the result
+
 // Lists folders on its own thread, so slow network drives never freeze the window.
 class Browser {
 public:

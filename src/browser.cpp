@@ -3,7 +3,7 @@
 #include <shlwapi.h>
 #include <winnetwk.h>
 
-static Listing* list(const std::wstring& path) {
+Listing* listFolder(const std::wstring& path) {
     auto* l = new Listing;
     l->path = path;
     if (path.empty()) {
@@ -52,7 +52,7 @@ void Browser::open(const std::wstring& path) {
     int g = ++gen_;
     { std::lock_guard l(m_); jobs_.push_back([this, path, g] {
         if (g != gen_) return;
-        Listing* r = list(path);
+        Listing* r = listFolder(path);
         if (g == gen_) onListing(r); else delete r;
     }); }
     cv_.notify_all();

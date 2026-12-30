@@ -22,6 +22,8 @@ struct Snapshot {
     int pos = 0, dur = 0, volume = -1;
     bool mute = false, autoNext = true;
     std::vector<Item> queue;
+    std::wstring message;     // last notice, for the phone page
+    int messageId = 0;
     bool playing() const { return state == "PLAYING" || state == "TRANSITIONING"; }
     bool paused() const { return state == "PAUSED_PLAYBACK"; }
 };
@@ -55,6 +57,8 @@ public:
 
     std::wstring lastDir();
     void setLastDir(const std::wstring& d);
+    RemoteConfig remote();
+    void setRemote(const RemoteConfig& c);
     void windowRect(int& x, int& y, int& w, int& h);
     void setWindowRect(int x, int y, int w, int h);
 private:
@@ -70,7 +74,10 @@ private:
     void saveProgress();
     void save();
     void keepAwake();
-    void say(const std::wstring& s) { if (onMessage) onMessage(s); }
+    void say(const std::wstring& s) {
+        { std::lock_guard g(m_); snap_.message = s; snap_.messageId++; }
+        if (onMessage) onMessage(s);
+    }
     void changed() { if (onChange) onChange(); }
     std::string avt(const char* a, const std::string& x = "") { return soap(*box_, Service::AVTransport, a, x); }
     std::string rc(const char* a, const std::string& x = "") { return soap(*box_, Service::RenderingControl, a, x); }
