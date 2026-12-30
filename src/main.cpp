@@ -644,6 +644,7 @@ void paint() {
 void redraw() { InvalidateRect(hwnd, nullptr, FALSE); if (miniWnd) InvalidateRect(miniWnd, nullptr, FALSE); }
 void updateTray();
 void updateThumbs();
+void updateVolumeKeys();
 void refresh() {
     S = engine.tv()->snapshot();
     TVs = engine.tvs();
@@ -651,6 +652,7 @@ void refresh() {
     if (TVs.size() < 2) miniPicking = false;
     updateTray();
     updateThumbs();
+    updateVolumeKeys();
 }
 
 // ---- theme -------------------------------------------------------------------
@@ -929,6 +931,17 @@ void hideToTray() {
     trayNotice(L"MediaCast is still running", L"Click its icon beside the clock to control the TV. Right-click it to exit.", NIIF_INFO);
 }
 
+// While a film from this app is on the chosen TV, the PC's volume keys work the TV, whichever program is in front.
+// Held with Ctrl or Shift they still change the PC. A key another program has claimed is left to it.
+void updateVolumeKeys() {
+    static bool held[3];
+    bool want = S.online && S.ours && S.volume >= 0 && (S.casting || S.playing() || S.paused());
+    for (int i = 0; i < 3; i++) {   // the ids are the key codes: mute, down, up
+        UINT k = VK_VOLUME_MUTE + i;
+        if (want && !held[i]) held[i] = RegisterHotKey(hwnd, k, k == VK_VOLUME_MUTE ? MOD_NOREPEAT : 0, k);
+        else if (!want && held[i]) held[i] = !UnregisterHotKey(hwnd, k);
+    }
+}
 void nudgeVolume(Id id) { if (S.volume >= 0) setVolume(S.volume + (id == VolumeUp ? 2 : -2)); }
 
 // A slow TV can take half a minute, and commands wait their turn: say so, or the click seems lost.
@@ -1274,6 +1287,10 @@ LRESULT CALLBACK wndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
         return 0;
     }
     case WM_ENGINE: refresh(); redraw(); return 0;
+    case WM_HOTKEY:
+        if (w == VK_VOLUME_MUTE) engine.tv()->setMute(!S.mute);
+        else nudgeVolume(w == VK_VOLUME_UP ? VolumeUp : VolumeDown);
+        return 0;
     case WM_TOAST: { std::unique_ptr<std::wstring> s((std::wstring*)l); showToast(*s, (Tone)w); return 0; }
     case WM_LISTING: {
         std::unique_ptr<Listing> n((Listing*)l);

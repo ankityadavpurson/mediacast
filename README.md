@@ -30,6 +30,10 @@ Each phone picks its own TV too. The same film in step on two TVs is not possibl
 | Up / Down / Enter / Backspace | Move in the file list / open or cast / folder up |
 | Ctrl+V | Paste a path or link |
 
+While a film from MediaCast is playing or paused, the PC's own volume and mute keys control the chosen TV, from any
+program and with the window hidden. The PC's volume stays put. Hold Ctrl with them to change the PC instead.
+When the film stops they go back to the PC.
+
 Drop files or a folder on the window to cast them, or on "Up next" to queue them.
 
 ## Closing to the tray
