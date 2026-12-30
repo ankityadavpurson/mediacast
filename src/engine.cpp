@@ -85,14 +85,18 @@ void Engine::stopPlayback() {
 void Engine::seekBy(int d) { post([this, d] { auto s = snapshot(); if (s.playing() || s.paused()) doSeek(s.pos + d); }); }
 void Engine::seekTo(int p) { post([this, p] { auto s = snapshot(); if (s.playing() || s.paused()) doSeek(p); }); }
 void Engine::setVolume(int v) {
-    // While the slider moves only the newest value matters.
-    if (wantVolume_.exchange(std::clamp(v, 0, 100)) >= 0) return;
+    // While the slider moves only the newest value matters. Show it at once, so
+    // quick repeated presses add up instead of starting from the old value.
+    v = std::clamp(v, 0, 100);
+    bool waiting = wantVolume_.exchange(v) >= 0;
+    { std::lock_guard g(m_); snap_.volume = v; }
+    if (waiting) return;
     post([this] {
         int v = wantVolume_.exchange(-1);
         needBox();
         rc("SetVolume", "<Channel>Master</Channel><DesiredVolume>" + std::to_string(v) + "</DesiredVolume>");
         std::lock_guard g(m_);
-        snap_.volume = v;
+        if (wantVolume_ < 0) snap_.volume = v;   // unless a newer value is already waiting
     });
 }
 void Engine::setMute(bool on) {
@@ -113,6 +117,11 @@ void Engine::reconnect() { post([this] { if (!find()) say(L"TV box not found. Is
 std::wstring Engine::lastDir() { std::lock_guard g(m_); return settings_.lastDir; }
 void Engine::setLastDir(const std::wstring& d) {
     { std::lock_guard g(m_); if (settings_.lastDir == d) return; settings_.lastDir = d; }
+    post([this] { save(); });
+}
+std::string Engine::theme() { std::lock_guard g(m_); return settings_.theme; }
+void Engine::setTheme(const std::string& t) {
+    { std::lock_guard g(m_); settings_.theme = t; }
     post([this] { save(); });
 }
 RemoteConfig Engine::remote() { std::lock_guard g(m_); return settings_.remote; }

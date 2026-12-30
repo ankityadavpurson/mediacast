@@ -3,6 +3,10 @@
 One portable Windows exe that casts files from this PC, or links, to a DLNA TV box (Jio Set Top Box).
 No installer, Python or browser. Copy `MediaCast.exe` to any writable folder and run it.
 
+The look follows [Xedonium](https://xedonium.com/): its colours, square corners and light and dark themes, redrawn natively.
+It starts with the Windows theme; the button at the top right switches it. The colours are the `Theme` table in `src/main.cpp`
+and the tokens at the top of `res/remote.html`.
+
 It writes two files beside itself: `mediacast.ini` (settings, resume points) and `mediacast.log`.
 Windows asks once to allow network access. Allow it, or the TV cannot fetch files from this PC.
 It asks again if the exe moves.

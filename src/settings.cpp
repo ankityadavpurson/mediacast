@@ -15,6 +15,7 @@ void Settings::load(const std::wstring& file) {
         if (k == "last_dir") lastDir = toWide(v);
         else if (k == "box_location") boxLocation = v;
         else if (k == "box_name") boxName = v;
+        else if (k == "theme") theme = v;
         else if (k == "auto_next") autoNext = v != "0";
         else if (k == "remote") remote.on = v == "1";
         else if (k == "remote_pin") remote.pin = v;
@@ -33,7 +34,7 @@ bool Settings::save(const std::wstring& file) const {
     {
         std::ofstream f(tmp, std::ios::binary | std::ios::trunc);
         f << "last_dir=" << toUtf8(lastDir) << "\nbox_location=" << boxLocation << "\nbox_name=" << boxName
-          << "\nauto_next=" << autoNext << "\nwindow=" << x << ',' << y << ',' << w << ',' << h << "\n";
+          << "\ntheme=" << theme << "\nauto_next=" << autoNext << "\nwindow=" << x << ',' << y << ',' << w << ',' << h << "\n";
         f << "remote=" << remote.on << "\nremote_pin=" << remote.pin << "\n";
         for (auto& t : remote.sessions) f << "remote_phone=" << t << "\n";
         for (auto& [p, r] : resume) f << "resume=" << r.pos << ' ' << r.dur << ' ' << r.when << ' ' << toUtf8(p) << "\n";

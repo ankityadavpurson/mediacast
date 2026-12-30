@@ -1,11 +1,10 @@
-"""Draws res/app.ico: a play triangle on a blue rounded square. Standard library only."""
+"""Draws res/app.ico: a white play triangle on a dark square, in Xedonium greys. Standard library only."""
 import os, struct, zlib
 def png(n):
     k, rows = 4, b""
     def ink(x, y):                       # x, y in 0..1
-        r = .22; dx = max(r - x, x - 1 + r, 0); dy = max(r - y, y - 1 + r, 0)
-        if dx * dx + dy * dy > r * r: return None
-        return (255, 255, 255) if .36 <= x <= .74 and abs(y - .5) <= (.74 - x) * .62 else (47, 129, 247)
+        if min(x, y, 1 - x, 1 - y) < .06: return (163, 163, 163)
+        return (255, 255, 255) if .36 <= x <= .74 and abs(y - .5) <= (.74 - x) * .62 else (31, 31, 31)
     for y in range(n):
         rows += b"\0"
         for x in range(n):

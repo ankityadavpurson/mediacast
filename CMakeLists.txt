@@ -13,7 +13,7 @@ set_source_files_properties(res/app.rc PROPERTIES OBJECT_DEPENDS ${CMAKE_SOURCE_
 target_link_libraries(core PUBLIC ws2_32 winhttp iphlpapi bcrypt shlwapi mfplat mfreadwrite mfuuid propsys ole32 mpr)
 
 add_executable(MediaCast WIN32 src/main.cpp res/app.rc)
-target_link_libraries(MediaCast PRIVATE core d2d1 dwrite dwmapi comctl32 shell32 user32 gdi32)
+target_link_libraries(MediaCast PRIVATE core d2d1 dwrite dwmapi comctl32 shell32 user32 gdi32 advapi32)
 target_link_options(MediaCast PRIVATE /MANIFEST:NO)
 
 add_executable(mediacast-cli src/cli.cpp)

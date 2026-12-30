@@ -3,94 +3,129 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta name="theme-color" content="#0d1117">
+<meta name="theme-color" content="#252529">
 <title>MediaCast</title>
 <style>
-:root{color-scheme:dark;--bg:#0d1117;--card:#161b22;--line:#273040;--fg:#e6edf3;--mut:#8b98a9;--acc:#2f81f7;--acc2:#1f6feb;--field:#0a0e14;--btn:#21262d}
+/* Tokens and shapes from Xedonium's styles.css */
+:root{color-scheme:light;--bg:#efeff0;--card:#fff;--line:#b5b5b5;--fg:#151515;--mut:#626262;--soft:#3a3a3a;--strong:#222;--warn:#92400e;--ok:#10b981;--bad:#ef4444}
+[data-theme=dark]{color-scheme:dark;--bg:#252529;--card:#1f1f1f;--line:#5e5e5e;--fg:#fff;--mut:#a3a3a3;--soft:#d8d8d8;--strong:#e8e8e8;--warn:#fbbf24}
 *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
 [hidden]{display:none!important}
-body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.4 system-ui,sans-serif;
-  padding:max(16px,env(safe-area-inset-top)) max(16px,env(safe-area-inset-right)) max(24px,env(safe-area-inset-bottom)) max(16px,env(safe-area-inset-left))}
-main{max-width:520px;margin:auto}
-h1{font-size:20px;margin:0}
-h2{font-size:14px;margin:0}
-.sub{color:var(--mut);font-size:13px;margin:2px 0 14px}
-.dot{display:inline-block;width:9px;height:9px;border-radius:50%;background:#da3633;margin-right:8px}
-.dot.on{background:#2ea043}
-.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:16px;margin-bottom:12px}
-.title{font-size:17px;font-weight:600;overflow-wrap:anywhere;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
-button{background:var(--btn);color:var(--fg);border:1px solid var(--line);border-radius:11px;font:inherit;min-height:46px;min-width:46px;padding:0 12px;cursor:pointer;touch-action:manipulation}
-button:active{opacity:.7}
-button:focus-visible,input:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
-.main{background:var(--acc2);border-color:var(--acc)}
+body{margin:0;background:var(--bg);color:var(--fg);font:14px/1.45 system-ui,"Segoe UI",sans-serif}
+.bar{position:sticky;top:0;z-index:2;background:var(--bg);border-bottom:1px solid var(--line);padding:env(safe-area-inset-top) max(16px,env(safe-area-inset-right)) 0 max(16px,env(safe-area-inset-left))}
+.bar>div{max-width:560px;margin:auto;height:56px;display:flex;align-items:center;gap:10px}
+main{max-width:560px;margin:auto;padding:16px max(16px,env(safe-area-inset-right)) max(24px,env(safe-area-inset-bottom)) max(16px,env(safe-area-inset-left))}
+h1{font-size:16px;font-weight:700;letter-spacing:-.02em;margin:0}
+h2,.bar button,.main,.plain,.badge{font-size:12px;font-weight:600;text-transform:uppercase;letter-spacing:.1em}
+h2{margin:0;font-size:13px}
+.sub{color:var(--mut);font-size:13px}
+#sub{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.dot{flex:none;width:8px;height:8px;background:var(--bad)}
+.dot.on{background:var(--ok)}
+.card{background:var(--card);border:1px solid var(--line);margin-bottom:14px}
+.head,.foot,.body{padding:12px 16px}
+.head{display:flex;align-items:center;justify-content:space-between;gap:10px;min-height:46px;border-bottom:1px solid var(--line)}
+.foot{border-top:1px solid var(--line)}
+.badge{font-size:11px;padding:1px 7px;background:var(--mut);color:var(--bg)}
+.badge.play{background:#047857;color:#fff}.badge.load{background:#fbbf24;color:#000}.badge.off{background:#b91c1c;color:#fff}
+.title{font-size:16px;font-weight:600;overflow-wrap:anywhere;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+button{background:var(--bg);color:var(--fg);border:1px solid var(--line);border-radius:0;font:inherit;min-height:44px;min-width:44px;padding:0 12px;cursor:pointer;touch-action:manipulation}
+button:active{border-color:var(--strong);opacity:.75}
+button:disabled{opacity:.5}
+:focus-visible{outline:1px solid var(--strong);outline-offset:2px}
+.main{background:var(--strong);border-color:var(--strong);color:var(--bg)}
 .keys{display:grid;grid-template-columns:repeat(5,1fr);gap:8px;margin-top:12px}
-.keys button{min-height:56px;padding:0;font-weight:600}
-svg{width:22px;height:22px;fill:currentColor;vertical-align:middle}
+.keys button{min-height:52px;padding:0;font-weight:600}
+svg{width:20px;height:20px;fill:currentColor;vertical-align:middle}
+.line{fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:square}
 .row{display:flex;align-items:center;gap:10px}
+.row>.main{flex:none}
 .between{justify-content:space-between}
 .times{color:var(--mut);font-size:12px;font-variant-numeric:tabular-nums}
-input[type=range]{width:100%;height:36px;margin:4px 0 0;accent-color:var(--acc)}
-input[type=text]{width:100%;min-width:0;background:var(--field);border:1px solid var(--line);border-radius:11px;color:var(--fg);font-size:16px;padding:11px 12px}
-#pin{font-size:30px;letter-spacing:.3em;text-align:center;margin:16px 0 12px;font-variant-numeric:tabular-nums}
+input[type=range]{-webkit-appearance:none;appearance:none;display:block;width:100%;height:36px;margin:4px 0 0;background:transparent;--f:0%}
+input[type=range]:disabled{opacity:.5}
+input[type=range]::-webkit-slider-runnable-track{height:4px;background:linear-gradient(to right,var(--strong) var(--f),var(--line) var(--f))}
+input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:18px;height:18px;margin-top:-7px;border:2px solid var(--card);background:var(--strong);box-shadow:0 0 0 1px var(--strong)}
+input[type=range]::-moz-range-track{height:4px;background:var(--line)}
+input[type=range]::-moz-range-progress{height:4px;background:var(--strong)}
+input[type=range]::-moz-range-thumb{box-sizing:border-box;width:18px;height:18px;border-radius:0;border:2px solid var(--card);background:var(--strong);box-shadow:0 0 0 1px var(--strong)}
+input[type=text]{width:100%;min-width:0;background:var(--bg);border:1px solid var(--line);border-radius:0;color:var(--fg);font:inherit;font-size:16px;padding:10px 12px}
+input[type=text]:focus{outline:1px solid var(--strong);outline-offset:-1px;border-color:var(--strong)}
+#pin{font-size:28px;letter-spacing:.3em;text-align:center;margin:14px 0 12px;font-variant-numeric:tabular-nums}
 .wide{width:100%}
-.plain{background:none;border:none;color:var(--mut)}
-.list{margin:8px -8px 0}
-.item{display:flex;align-items:center;gap:4px;border-radius:9px}
-.item .go{flex:1;min-width:0;text-align:left;background:none;border:none;padding:8px;overflow-wrap:anywhere}
-.item small{color:var(--mut);display:block}
-.dir{color:#e3b341;margin-right:6px}
+.plain{background:none;border-color:transparent}
+.head .plain{min-height:32px;margin:-6px -12px -6px 0}
+.switch{-webkit-appearance:none;appearance:none;flex:none;position:relative;width:44px;height:24px;margin:0;border:1px solid var(--line);background:var(--bg);cursor:pointer}
+.switch::after{content:"";position:absolute;top:3px;left:3px;width:16px;height:16px;background:var(--mut);transition:left .18s}
+.switch:checked{background:var(--strong);border-color:var(--strong)}
+.switch:checked::after{left:23px;background:var(--bg)}
+.item{display:flex;align-items:center;gap:4px;padding-right:8px;border-bottom:1px solid var(--line)}
+.item:last-child{border-bottom:0}
+.item .go{flex:1;min-width:0;min-height:48px;text-align:left;background:none;border:none;padding:9px 8px 9px 16px;overflow-wrap:anywhere}
+.item .go:active{background:var(--bg)}
+.item small{color:var(--mut);display:block;font-size:12px}
+.dir{color:#f97316;margin-right:8px}
 .path{color:var(--mut);font-size:12px;overflow-wrap:anywhere;flex:1}
-.empty{color:var(--mut);font-size:13px;padding:8px}
-.bad{color:#d29922;min-height:21px;font-size:13px}
-#toast{position:fixed;left:50%;bottom:max(20px,env(safe-area-inset-bottom));transform:translateX(-50%);background:#2b323b;border:1px solid #465367;border-radius:10px;padding:10px 16px;max-width:90vw;width:max-content;opacity:0;pointer-events:none;transition:opacity .2s}
+.empty{color:var(--mut);padding:18px 16px;text-align:center}
+.bad{color:var(--warn);min-height:20px;margin-top:8px;font-size:13px}
+#toast{position:fixed;z-index:3;left:50%;bottom:max(20px,env(safe-area-inset-bottom));transform:translateX(-50%);background:var(--strong);color:var(--bg);font-weight:600;padding:12px 16px;max-width:90vw;width:max-content;opacity:0;pointer-events:none;transition:opacity .18s}
 #toast.on{opacity:1}
+@media (prefers-reduced-motion:reduce){*{transition:none!important}}
 </style>
+<script>
+document.documentElement.dataset.theme=localStorage.theme||(matchMedia("(prefers-color-scheme: dark)").matches?"dark":"light");
+</script>
 </head>
 <body>
+<header class="bar"><div>
+  <h1>MediaCast</h1><span class="dot" id="dot"></span>
+  <div class="sub" id="sub" role="status">Connecting…</div>
+  <button id="theme" aria-label="Switch light or dark theme" style="padding:0"><svg class="line" viewBox="0 0 24 24"><path id="themeIcon"/></svg></button>
+</div></header>
 <main>
-<h1><span class="dot" id="dot"></span>MediaCast</h1>
-<div class="sub" id="sub" role="status">Connecting…</div>
-
 <form class="card" id="login" hidden>
-  <h2><label for="pin">PIN</label></h2>
-  <div class="sub">Shown under Phone remote in MediaCast on the PC</div>
-  <input type="text" id="pin" inputmode="numeric" autocomplete="off" maxlength="7" required>
-  <button class="main wide">Connect</button>
-  <div class="bad" id="loginMsg" role="alert"></div>
+  <div class="head"><h2><label for="pin">Enter PIN</label></h2></div>
+  <div class="body">
+    <div class="sub">Shown under Phone remote in MediaCast on the PC</div>
+    <input type="text" id="pin" inputmode="numeric" autocomplete="off" maxlength="7" required>
+    <button class="main wide">Connect</button>
+    <div class="bad" id="loginMsg" role="alert"></div>
+  </div>
 </form>
 
 <div id="app" hidden>
   <section class="card">
-    <div class="title" id="title"></div>
-    <div class="sub" id="state" style="margin-bottom:4px"></div>
-    <input type="range" id="seek" min="0" value="0" aria-label="Position">
-    <div class="row between times"><span id="pos"></span><span id="dur"></span></div>
-    <div class="keys">
-      <button data-a="skip" data-v="-15" aria-label="Back 15 seconds">-15</button>
-      <button class="main" id="pp" data-a="playpause" aria-label="Play or pause"><svg viewBox="0 0 24 24"><path id="ppIcon" d="M7 4v16l13-8z"/></svg></button>
-      <button data-a="stop" aria-label="Stop"><svg viewBox="0 0 24 24"><path d="M6 6h12v12H6z"/></svg></button>
-      <button data-a="skip" data-v="15" aria-label="Forward 15 seconds">+15</button>
-      <button data-a="next" aria-label="Next"><svg viewBox="0 0 24 24"><path d="M5 5v14l10-7zM16 5h3v14h-3z"/></svg></button>
+    <div class="head"><h2>Now playing</h2><span class="badge" id="state"></span></div>
+    <div class="body">
+      <div class="title" id="title"></div>
+      <input type="range" id="seek" min="0" value="0" aria-label="Position">
+      <div class="row between times"><span id="pos"></span><span id="dur"></span></div>
+      <div class="keys">
+        <button data-a="skip" data-v="-15" aria-label="Back 15 seconds">-15</button>
+        <button class="main" id="pp" data-a="playpause" aria-label="Play or pause"><svg viewBox="0 0 24 24"><path id="ppIcon" d="M7 4v16l13-8z"/></svg></button>
+        <button data-a="stop" aria-label="Stop"><svg viewBox="0 0 24 24"><path d="M6 6h12v12H6z"/></svg></button>
+        <button data-a="skip" data-v="15" aria-label="Forward 15 seconds">+15</button>
+        <button data-a="next" aria-label="Next"><svg viewBox="0 0 24 24"><path d="M5 5v14l10-7zM16 5h3v14h-3z"/></svg></button>
+      </div>
+    </div>
+    <div class="foot row">
+      <button id="mute" aria-label="Mute" style="padding:0"><svg viewBox="0 0 24 24"><path d="M4 9v6h4l5 5V4L8 9z"/><path id="wave" d="M15.5 8.5a5 5 0 010 7l1.4 1.4a7 7 0 000-9.8z"/></svg></button>
+      <input type="range" id="vol" min="0" max="100" aria-label="Volume" style="margin:0">
+      <span class="times" id="volNum" style="width:26px;text-align:right"></span>
     </div>
   </section>
 
-  <section class="card row">
-    <button id="mute" aria-label="Mute"><svg viewBox="0 0 24 24"><path d="M4 9v6h4l5 5V4L8 9z"/><path id="wave" d="M15.5 8.5a5 5 0 010 7l1.4 1.4a7 7 0 000-9.8z"/></svg></button>
-    <input type="range" id="vol" min="0" max="100" aria-label="Volume" style="margin:0">
-    <span class="times" id="volNum" style="width:26px;text-align:right"></span>
+  <section class="card">
+    <div class="head"><h2>Up next</h2><button class="plain" id="clear" data-a="clear">Clear</button></div>
+    <div id="queue"></div>
+    <label class="foot row between sub">Then play the next file in the folder <input type="checkbox" role="switch" class="switch" id="auto"></label>
   </section>
 
   <section class="card">
-    <div class="row between"><h2>Up next</h2><button class="plain" id="clear" data-a="clear">Clear</button></div>
-    <div class="list" id="queue"></div>
-    <label class="row between sub" style="margin:8px 0 0">Then play the next file in the folder <input type="checkbox" id="auto" style="width:22px;height:22px;accent-color:var(--acc)"></label>
-  </section>
-
-  <section class="card">
-    <h2>Files on the PC</h2>
-    <div class="row" style="margin-top:8px"><button id="up" aria-label="Folder up"><svg viewBox="0 0 24 24"><path d="M12 4l-8 8h5v8h6v-8h5z"/></svg></button><div class="path" id="path"></div></div>
-    <div class="list" id="files"></div>
-    <form class="row" id="linkForm" style="margin-top:12px"><input type="text" id="link" inputmode="url" autocapitalize="off" autocomplete="off" placeholder="Or paste a link" aria-label="Link"><button class="main">Cast</button></form>
+    <div class="head"><h2>Files on the PC</h2></div>
+    <div class="row" style="padding:8px 16px 8px 8px;border-bottom:1px solid var(--line)"><button id="up" aria-label="Folder up" style="padding:0"><svg class="line" viewBox="0 0 24 24"><path d="M12 20V5M5 11l7-7 7 7"/></svg></button><div class="path" id="path"></div></div>
+    <div id="files"></div>
+    <form class="foot row" id="linkForm"><input type="text" id="link" inputmode="url" autocapitalize="off" autocomplete="off" placeholder="Or paste a link" aria-label="Link"><button class="main">Cast</button></form>
   </section>
 </div>
 </main>
@@ -120,19 +155,24 @@ function button(cls, label, text, fn){ const b=document.createElement("button");
 function item(...kids){ const d=document.createElement("div"); d.className="item"; d.append(...kids); return d; }
 function empty(t){ const d=document.createElement("div"); d.className="empty"; d.textContent=t; return d; }
 
+function fillTrack(e){ e.style.setProperty("--f",(e.value/(e.max||1)*100)+"%"); }
+
 function render(){
   $("dot").classList.toggle("on",S.online);
   $("sub").textContent = S.device + (S.online ? "" : S.searching ? " · searching…" : " · not reachable");
   const playing=S.state==="PLAYING"||S.state==="TRANSITIONING", paused=S.state==="PAUSED_PLAYBACK";
   $("title").textContent = S.online && S.title || "Nothing playing";
-  $("state").textContent = S.casting||S.state==="TRANSITIONING" ? "Loading…" : !S.online ? "" : playing ? "Playing" : paused ? "Paused" : S.state==="STOPPED" ? "Stopped" : "Idle";
+  const load=S.casting||S.state==="TRANSITIONING";
+  $("state").textContent = load ? "Loading" : !S.online ? "Offline" : playing ? "Playing" : paused ? "Paused" : S.state==="STOPPED" ? "Stopped" : "Idle";
+  $("state").className = "badge "+(load ? "load" : !S.online ? "off" : playing ? "play" : "");
   $("ppIcon").setAttribute("d", playing ? "M6 4h4v16H6zM14 4h4v16h-4z" : "M7 4v16l13-8z");
   $("seek").disabled = !(S.online && S.dur>0 && (playing||paused));
   if (dragging!=="seek"){ $("seek").max=S.dur||1; $("seek").value=S.pos; $("pos").textContent=clock(S.pos); }
   $("dur").textContent = S.dur>0 ? clock(S.dur) : playing ? "live" : "--:--";
   $("vol").disabled=S.volume<0;
   if (dragging!=="vol"){ $("vol").value=Math.max(0,S.volume); $("volNum").textContent=S.volume<0?"--":S.volume; }
-  $("mute").style.color=S.mute?"#d29922":""; $("mute").setAttribute("aria-pressed",S.mute); $("wave").style.display=S.mute?"none":"";
+  fillTrack($("seek")); fillTrack($("vol"));
+  $("mute").style.color=S.mute?"var(--warn)":""; $("mute").setAttribute("aria-pressed",S.mute); $("wave").style.display=S.mute?"none":"";
   $("auto").checked=S.autoNext; $("clear").hidden=!S.queue.length;
   const key=JSON.stringify(S.queue);
   if (key!==queueKey){
@@ -177,13 +217,20 @@ async function browse(path){
   } catch(e){ if(e!==401) $("files").replaceChildren(empty("Can't open this folder right now")); }
 }
 
+function setTheme(t){
+  document.documentElement.dataset.theme=t;
+  document.querySelector("meta[name=theme-color]").content = t==="dark" ? "#252529" : "#efeff0";
+  $("themeIcon").setAttribute("d", t==="dark" ? "M21 12.8A9 9 0 1 1 11.2 3 7 7 0 0 0 21 12.8z" : "M16 12a4 4 0 1 1-8 0 4 4 0 0 1 8 0zM19.5 12h3M17.3 17.3l2.1 2.1M12 19.5v3M6.7 17.3l-2.1 2.1M4.5 12h-3M6.7 6.7L4.6 4.6M12 4.5v-3M17.3 6.7l2.1-2.1");
+}
+setTheme(document.documentElement.dataset.theme);
+$("theme").onclick=()=>{ const t=document.documentElement.dataset.theme==="dark"?"light":"dark"; localStorage.theme=t; setTheme(t); };
 document.querySelectorAll("[data-a]").forEach(b=>b.onclick=()=>act(b.dataset.a,b.dataset.v));
 $("mute").onclick=()=>act("mute",S.mute?0:1);
 $("auto").onchange=e=>act("autonext",e.target.checked?1:0);
 $("up").onclick=()=>browse(folder?folder.parent:"");
-$("seek").oninput=e=>{ dragging="seek"; $("pos").textContent=clock(e.target.value); };
+$("seek").oninput=e=>{ dragging="seek"; fillTrack(e.target); $("pos").textContent=clock(e.target.value); };
 $("seek").onchange=async e=>{ await act("seek",e.target.value); dragging=null; };
-$("vol").oninput=e=>{ dragging="vol"; $("volNum").textContent=e.target.value; };
+$("vol").oninput=e=>{ dragging="vol"; fillTrack(e.target); $("volNum").textContent=e.target.value; };
 $("vol").onchange=async e=>{ await act("volume",e.target.value); setTimeout(()=>dragging=null,400); };
 $("linkForm").onsubmit=async e=>{ e.preventDefault(); const t=$("link").value.trim(); if(t && await act("cast","",t)){ toast("Casting…"); $("link").value=""; } };
 async function signIn(pin){

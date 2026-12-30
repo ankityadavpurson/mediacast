@@ -14,6 +14,7 @@ struct RemoteConfig {
 struct Settings {
     std::wstring lastDir;
     std::string  boxLocation, boxName;
+    std::string  theme;                 // "light", "dark" or empty to follow Windows
     bool autoNext = true;
     int  x = CW_USEDEFAULT, y = CW_USEDEFAULT, w = 0, h = 0;   // window, in pixels
     RemoteConfig remote;

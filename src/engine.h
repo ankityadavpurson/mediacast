@@ -57,6 +57,8 @@ public:
 
     std::wstring lastDir();
     void setLastDir(const std::wstring& d);
+    std::string theme();
+    void setTheme(const std::string& t);
     RemoteConfig remote();
     void setRemote(const RemoteConfig& c);
     void windowRect(int& x, int& y, int& w, int& h);
