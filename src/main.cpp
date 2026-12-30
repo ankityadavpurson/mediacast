@@ -24,7 +24,7 @@ enum Id { None, Reconnect, Back, Play, Stop, Forward, Next, SeekBar, TimeBtn, Mu
           FileRow, FileAdd, FileScroll, QueueRow, QueueRemove, QueueClear, AutoNext,
           ThemeBtn, RemoteBtn, PanelBody, PanelClose, RemoteSwitch, RemoteNewPin, CopyUrl, CopyPin,
           InfoBtn, NerdSwitch, DetailRow, PickerBtn, TvRow, TvForget, TvSearch, OpenApp };
-constexpr UINT_PTR kToastTimer = 1, kHoldTimer = 2, kBusyTimer = 3;
+constexpr UINT_PTR kToastTimer = 1, kHoldTimer = 2, kBusyTimer = 3, kSplashTimer = 4;
 
 // Colours from Xedonium's styles.css (its --color-app-* and --color-status-* tokens).
 struct Theme { UINT bg, card, line, text, muted, soft, strong, hover, success, warning, danger, dangerText, warnText, successSolid, warnSolid, dangerSolid; };
@@ -32,6 +32,7 @@ constexpr Theme kLight{0xefeff0, 0xffffff, 0xb5b5b5, 0x151515, 0x626262, 0x3a3a3
 constexpr Theme kDark{0x252529, 0x1f1f1f, 0x5e5e5e, 0xffffff, 0xa3a3a3, 0xd8d8d8, 0xe8e8e8, 0xffffff, 0x10b981, 0xf59e0b, 0xef4444, 0xf87171, 0xfbbf24, 0x047857, 0xfbbf24, 0xb91c1c};
 Theme T = kDark;
 bool dark = true;
+constexpr float kLogo = 20, kSplashLogo = 128;   // the app icon in the title bar, and while starting
 constexpr float kTitle = 36;            // our own title bar; everything below it is laid out from 0
 constexpr float kPlayerH = 264, kMiniW = 400;
 // One scale for the whole window, so nothing is sized by eye.
@@ -224,13 +225,86 @@ void toggleSwitch(D2D1_RECT_F r, bool on, bool h) {   // 36 x 20
     text(on ? L"I" : L"O", rc(on ? r.left + 2 : r.right - 17, r.top, 15, 20), 10, on ? T.bg : T.muted, Center | Bold);
 }
 
+// The app's own icon, as bitmaps for the main window's render target.
+ComPtr<ID2D1Bitmap> logo, splashLogo;
+void loadLogo(ComPtr<ID2D1Bitmap>& to, float dips) {
+    int n = (int)std::lround(dips * scale);
+    HICON icon = nullptr;
+    LoadIconWithScaleDown(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(1), n, n, &icon);
+    ICONINFO ii{};
+    if (icon && GetIconInfo(icon, &ii)) {
+        BITMAPINFO bi{{sizeof(BITMAPINFOHEADER), n, -n, 1, 32, BI_RGB}};
+        std::vector<UINT> px(n * n);
+        HDC dc = GetDC(nullptr);
+        if (GetDIBits(dc, ii.hbmColor, 0, n, px.data(), &bi, DIB_RGB_COLORS) == n) {
+            for (UINT& c : px) {                    // Direct2D wants the colours multiplied by the alpha
+                UINT a = c >> 24;
+                c = a << 24 | (c >> 16 & 255) * a / 255 << 16 | (c >> 8 & 255) * a / 255 << 8 | (c & 255) * a / 255;
+            }
+            rt->CreateBitmap(D2D1::SizeU(n, n), px.data(), n * 4,
+                             D2D1::BitmapProperties(D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED), 96 * scale, 96 * scale), &to);
+        }
+        ReleaseDC(nullptr, dc);
+        DeleteObject(ii.hbmColor);
+        DeleteObject(ii.hbmMask);
+    }
+    if (icon) DestroyIcon(icon);
+}
+void drawLogo(ComPtr<ID2D1Bitmap>& b, float dips, float x, float y, float opacity = 1) {   // y is its middle
+    if (!b) loadLogo(b, dips);
+    if (!b) return;
+    auto size = b->GetSize();
+    x = std::round(x * scale) / scale;              // on whole pixels, so that it stays sharp
+    y = std::round((y - size.height / 2) * scale) / scale;
+    rt->DrawBitmap(b.Get(), rc(x, y, size.width, size.height), opacity);
+}
+
+// ---- splash screen -----------------------------------------------------------
+// Covers the window while the first folder opens and the TV is found, then fades. It never holds the app up:
+// everything loads behind it, a key or click ends it, and a TV that is off is waited for only kSplashMax.
+constexpr ULONGLONG kSplashMin = 900, kSplashMax = 2500, kSplashFade = 200;
+bool splash = true, animations = true;
+ULONGLONG splashStart = 0, splashEnd = 0;   // splashEnd: when the fade began
+void startSplash() {
+    BOOL on = TRUE;
+    SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &on, 0);
+    animations = on;
+    splashStart = GetTickCount64();
+    ShowWindow(edit, SW_HIDE);                      // the native box would show through
+    SetTimer(hwnd, kSplashTimer, 15, nullptr);
+}
+void endSplash() {
+    if (!splash) return;
+    splash = false;
+    KillTimer(hwnd, kSplashTimer);
+    if (panel == Panel::None) ShowWindow(edit, SW_SHOW);
+    InvalidateRect(hwnd, nullptr, FALSE);
+}
+void splashTick() {
+    auto now = GetTickCount64(), age = now - splashStart;
+    if (!splashEnd && ((age >= kSplashMin && !loading && (S.online || !S.searching)) || age >= kSplashMax)) splashEnd = now;
+    if (splashEnd && (!animations || now - splashEnd >= kSplashFade)) endSplash();
+    else InvalidateRect(hwnd, nullptr, FALSE);
+}
+void paintSplash(float W, float H) {
+    float mid = std::round(W / 2), y = std::round(H / 2) - 60;
+    fill(rc(0, 0, W, H), T.bg);
+    drawLogo(splashLogo, kSplashLogo, mid - kSplashLogo / 2, y);
+    text(L"MediaCast", rc(0, y + 62, W, 36), 24, T.text, Center | Bold);
+    text(loading ? L"Opening your files\x2026" : S.online ? L"Connected to " + S.device : S.searching ? L"Looking for your TV\x2026" : L"TV not reachable",
+         rc(0, y + 100, W, 24), 13, T.muted, Center);
+    if (!animations) return;
+    float t = (GetTickCount64() - splashStart) / 1000.f, x = mid - 80 + 56 * (1 - std::cos(t * 4));   // a 48 wide piece sliding along 160
+    fill(rc(mid - 80, y + 142, 160, 2), T.line);
+    fill(rc(x, y + 142, 48, 2), 0x0ea5e9);
+}
+
 // The Windows title bar about 10% larger, with its icon in line with the content.
 constexpr float kCapW = 50;
 void paintTitle(float W) {
     fill(rc(0, 0, W, kTitle), T.bg);
     UINT c = windowActive ? T.text : T.muted;
-    outline(rc(20, 9, 18, 18), T.muted);
-    text(L"\xF5B0", rc(20, 9, 19, 18), 9, c, Icon | Center);
+    drawLogo(logo, kLogo, 20, kTitle / 2, windowActive ? 1 : .6f);
     text(testBox ? L"MediaCast (test)" : L"MediaCast", rc(48, 0, 220, kTitle), 13, c);
     const std::pair<WPARAM, const wchar_t*> buttons[] = {
         {HTMINBUTTON, L"\xE921"}, {HTMAXBUTTON, IsZoomed(hwnd) ? L"\xE923" : L"\xE922"}, {HTCLOSE, L"\xE8BB"}};
@@ -581,6 +655,7 @@ void paintRemotePanel(float W, float H) {
 
 void makeTarget(HWND h) {
     if (rt) return;
+    if (h == hwnd) { logo.Reset(); splashLogo.Reset(); }   // they belong to the old target
     RECT c;
     GetClientRect(h, &c);
     float dpi = 96 * scale;
@@ -613,18 +688,13 @@ void paintMini() {
     swapMini();
     EndPaint(miniWnd, &ps);
 }
-void paint() {
-    PAINTSTRUCT ps;
-    BeginPaint(hwnd, &ps);
-    makeTarget(hwnd);
-    if (rt && brush) {
-        rt->BeginDraw();
-        rt->Clear(D2D1::ColorF(T.bg));
-        hots.clear();
-        auto l = layout();
-        float W = rt->GetSize().width, H = rt->GetSize().height - kTitle;
-        paintTitle(W);
-        rt->SetTransform(D2D1::Matrix3x2F::Translation(0, kTitle));
+void paintMain() {
+    rt->Clear(D2D1::ColorF(T.bg));
+    auto l = layout();
+    float W = rt->GetSize().width, H = rt->GetSize().height - kTitle;
+    paintTitle(W);
+    rt->SetTransform(D2D1::Matrix3x2F::Translation(0, kTitle));
+    if (!splash || splashEnd) {
         paintBar(W);
         paintPlayer(l.player);
         paintQueue(l.queue);
@@ -632,11 +702,28 @@ void paint() {
         if (panel == Panel::Remote) paintRemotePanel(W, H);
         if (panel == Panel::Tv) paintTvPanel(W, H);
         if (panel == Panel::Picker) paintPicker(W, H);
-        if (!toast.empty()) {
-            float w = std::min(W - 40, 40 + toast.size() * 7.4f);
-            paintToast(rc(std::round((W - w) / 2), H - kPad - kCtl, w, kCtl));
-        }
-        rt->SetTransform(D2D1::Matrix3x2F::Identity());
+    }
+    if (splash) {
+        hots.clear();
+        float a = splashEnd ? 1 - std::min(1.f, (GetTickCount64() - splashEnd) / (float)kSplashFade) : 1;
+        rt->PushLayer(D2D1::LayerParameters(D2D1::InfiniteRect(), nullptr, D2D1_ANTIALIAS_MODE_ALIASED, D2D1::IdentityMatrix(), a), nullptr);
+        paintSplash(W, H);
+        rt->PopLayer();
+    } else splashLogo.Reset();
+    if (!toast.empty()) {
+        float w = std::min(W - 40, 40 + toast.size() * 7.4f);
+        paintToast(rc(std::round((W - w) / 2), H - kPad - kCtl, w, kCtl));
+    }
+    rt->SetTransform(D2D1::Matrix3x2F::Identity());
+}
+void paint() {
+    PAINTSTRUCT ps;
+    BeginPaint(hwnd, &ps);
+    makeTarget(hwnd);
+    if (rt && brush) {
+        rt->BeginDraw();
+        hots.clear();
+        paintMain();
         endDraw(hwnd);
     }
     EndPaint(hwnd, &ps);
@@ -1193,6 +1280,8 @@ LRESULT CALLBACK wndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
     case WM_DPICHANGED: {
         scale = LOWORD(w) / 96.f;
         if (rt) rt->SetDpi(96 * scale, 96 * scale);
+        logo.Reset();                   // drawn again at the new size
+        splashLogo.Reset();
         makeEditFont();
         auto* r = (RECT*)l;
         SetWindowPos(h, nullptr, r->left, r->top, r->right - r->left, r->bottom - r->top, SWP_NOZORDER | SWP_NOACTIVATE);
@@ -1218,6 +1307,7 @@ LRESULT CALLBACK wndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
     case WM_MOUSELEAVE: hover = {{}, None, -1}; redraw(); return 0;
     case WM_LBUTTONDOWN:
         SetFocus(h);
+        endSplash();
         pressed = hover = hitTest(x, y);
         if (pressed.id) SetCapture(h);
         if (pressed.id == FileScroll) {
@@ -1262,7 +1352,7 @@ LRESULT CALLBACK wndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
         redraw();
         return 0;
     }
-    case WM_KEYDOWN: key(w); return 0;
+    case WM_KEYDOWN: endSplash(); key(w); return 0;
     case WM_DROPFILES: {
         HDROP d = (HDROP)w;
         std::vector<std::wstring> v;
@@ -1305,6 +1395,7 @@ LRESULT CALLBACK wndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
         return 0;
     }
     case WM_TIMER:
+        if (w == kSplashTimer) splashTick();
         if (w == kHoldTimer) {
             if (hover.id == pressed.id) nudgeVolume(pressed.id);   // pauses while the pointer is off the button
             SetTimer(h, kHoldTimer, 90, nullptr);
@@ -1415,6 +1506,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
     SetWindowPos(hwnd, nullptr, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_FRAMECHANGED);   // apply our title bar
     placeEdit();
     addTray();
+    startSplash();
     ShowWindow(hwnd, show);
     SetFocus(hwnd);
     if (engine.remote().on && !remote.start(testBox)) showToast(L"Could not start the phone remote", Tone::Error);

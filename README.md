@@ -11,6 +11,9 @@ It writes two files beside itself: `mediacast.ini` (settings, resume points) and
 Windows asks once to allow network access. Allow it, or the TV cannot fetch files from this PC.
 It asks again if the exe moves.
 
+A splash screen covers the window for about a second while the folder opens and the TV is found, at most 2.5 seconds if
+the TV is off. Any key or click ends it.
+
 ## Several TVs
 
 Click the TV's name (or press T) to see every TV and pick one. Each keeps its own film, queue, volume and
