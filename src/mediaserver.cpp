@@ -94,15 +94,30 @@ void MediaServer::acceptLoop() {
         std::thread([this, s] {
             try { serve(s); } catch (...) {}
             { std::lock_guard g2(m_); open_.erase(s); }
+            if (stopping_) {   // drop what the TV has not taken, instead of lingering
+                linger now{1, 0};
+                setsockopt(s, SOL_SOCKET, SO_LINGER, (char*)&now, sizeof now);
+            }
             closesocket(s);
             active_--;
         }).detach();
     }
 }
 
-static bool sendAll(SOCKET s, const char* p, size_t n) {
+// A paused TV stops reading for as long as the pause lasts, so there is no time
+// limit, but closing the app must still get through: wait in short steps.
+static bool sendAll(SOCKET s, const char* p, size_t n, const std::atomic<bool>& stopping) {
     while (n) {
+        if (stopping) return false;
         int k = send(s, p, (int)std::min<size_t>(n, 1 << 20), 0);
+        if (k < 0 && WSAGetLastError() == WSAEWOULDBLOCK) {
+            fd_set wr;
+            FD_ZERO(&wr);
+            FD_SET(s, &wr);
+            timeval tv{0, 200000};
+            if (select(0, nullptr, &wr, nullptr, &tv) < 0) return false;
+            continue;
+        }
         if (k <= 0) return false;
         p += k;
         n -= k;
@@ -113,7 +128,6 @@ static bool sendAll(SOCKET s, const char* p, size_t n) {
 void MediaServer::serve(SOCKET s) {
     DWORD tmo = 10000, got;
     setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, (char*)&tmo, sizeof tmo);
-    // No send timeout: a paused TV stops reading for as long as the pause lasts.
     tcp_keepalive ka{1, 30000, 5000};
     WSAIoctl(s, SIO_KEEPALIVE_VALS, &ka, sizeof ka, nullptr, 0, &got, nullptr, nullptr);
 
@@ -124,9 +138,11 @@ void MediaServer::serve(SOCKET s) {
         if (n <= 0 || req.size() > 16384) return;
         req.append(b, n);
     }
+    u_long nonBlocking = 1;
+    ioctlsocket(s, FIONBIO, &nonBlocking);
     auto fail = [&](const char* status, const std::string& extra = "") {
         std::string r = std::string("HTTP/1.1 ") + status + "\r\nContent-Length: 0\r\n" + extra + "Connection: close\r\n\r\n";
-        sendAll(s, r.data(), r.size());
+        sendAll(s, r.data(), r.size(), stopping_);
         shutdown(s, SD_SEND);
     };
     bool head = req.rfind("HEAD ", 0) == 0;
@@ -165,7 +181,7 @@ void MediaServer::serve(SOCKET s) {
     h += "Content-Type: " + e.mime + "\r\nAccept-Ranges: bytes\r\nContent-Length: " + std::to_string(left) + "\r\n";
     if (kind == RangeKind::Partial) h += "Content-Range: bytes " + std::to_string(start) + "-" + std::to_string(end) + "/" + std::to_string(size) + "\r\n";
     h += std::string("transferMode.dlna.org: ") + (image ? "Interactive" : "Streaming") + "\r\ncontentFeatures.dlna.org: " + kDlnaFeatures + "\r\nConnection: close\r\n\r\n";
-    if (!sendAll(s, h.data(), h.size()) || head) { shutdown(s, SD_SEND); return; }
+    if (!sendAll(s, h.data(), h.size(), stopping_) || head) { shutdown(s, SD_SEND); return; }
 
     LARGE_INTEGER off;
     off.QuadPart = (LONGLONG)start;
@@ -177,7 +193,7 @@ void MediaServer::serve(SOCKET s) {
             logLine("media: file read stopped, error " + std::to_string(GetLastError()));
             return;
         }
-        if (!sendAll(s, buf.data(), n)) return;
+        if (!sendAll(s, buf.data(), n, stopping_)) return;
         left -= n;
     }
     shutdown(s, SD_SEND);

@@ -333,6 +333,12 @@ void Engine::doCast(const Item& it) {
     lastPos_ = 0;
     wasPlaying_ = holding_ = false;
     resumeAt_ = 0;
+    {   // the previous item's length must not limit where this one resumes
+        std::lock_guard g(m_);
+        snap_.pos = 0;
+        snap_.dur = dur;
+        snap_.state = "TRANSITIONING";
+    }
     if (!it.url && dur) {
         std::lock_guard g(m_);
         auto r = settings_.resume.find(it.target);
