@@ -1,0 +1,18 @@
+#pragma once
+#include "common.h"
+#include <map>
+
+struct ResumePoint { int pos = 0, dur = 0; long long when = 0; };
+
+// Everything remembered between runs: a UTF-8 text file beside the exe.
+struct Settings {
+    std::wstring lastDir;
+    std::string  boxLocation, boxName;
+    bool autoNext = true;
+    int  x = CW_USEDEFAULT, y = CW_USEDEFAULT, w = 0, h = 0;   // window, in pixels
+    std::map<std::wstring, ResumePoint> resume;
+
+    void load(const std::wstring& file);
+    bool save(const std::wstring& file) const;
+    void remember(const std::wstring& path, int pos, int dur);   // forgets when near either end
+};

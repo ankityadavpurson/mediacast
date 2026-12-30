@@ -1,0 +1,21 @@
+cmake_minimum_required(VERSION 3.20)
+project(MediaCast CXX RC)
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+# Runtime built in, so the exe needs nothing installed.
+set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+add_compile_definitions(UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN _WIN32_WINNT=0x0A00)
+add_compile_options(/utf-8 /W4 /permissive- /EHsc)
+set(CMAKE_RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR})
+
+add_library(core STATIC src/util.cpp src/dlna.cpp src/mediaserver.cpp src/probe.cpp src/settings.cpp src/engine.cpp src/browser.cpp)
+target_link_libraries(core PUBLIC ws2_32 winhttp iphlpapi bcrypt shlwapi mfplat mfreadwrite mfuuid propsys ole32 mpr)
+
+add_executable(MediaCast WIN32 src/main.cpp res/app.rc)
+target_link_libraries(MediaCast PRIVATE core d2d1 dwrite dwmapi comctl32 shell32 user32 gdi32)
+target_link_options(MediaCast PRIVATE /MANIFEST:NO)
+
+add_executable(mediacast-cli src/cli.cpp)
+target_link_libraries(mediacast-cli PRIVATE core)
+add_executable(unit tests/unit.cpp)
+target_link_libraries(unit PRIVATE core)
