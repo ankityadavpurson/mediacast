@@ -1,6 +1,8 @@
 """X hides the window, and the tray icon's mini player and the taskbar buttons control the TV.
 Usage: python tray_test.py <copy of MediaCast.exe> <media file> <fake box port> [picture of the mini player.png]
-Start fake_box.py on that port first; with HUNG=1 set for both, checks what a TV that ignores commands leads to. Use a copy: this replaces the mediacast.ini beside it. The picture needs Pillow."""
+Start fake_box.py on that port first; with HUNG=1 set for both, checks what a TV that ignores commands leads to.
+With MORE=<port>,<port> naming further pretend TVs, checks switching between them instead.
+Run one at a time: the mini player closes when another window takes the focus. Use a copy: this replaces the mediacast.ini beside it. The picture needs Pillow."""
 import ctypes as C, ctypes.wintypes as W, os, re, subprocess, sys, time, urllib.request
 exe, media, port = sys.argv[1:4]
 u, g = C.WinDLL("user32"), C.WinDLL("gdi32")
@@ -39,10 +41,34 @@ def picture(h, file):
     Image.frombuffer("RGB", (w, n), b, "raw", "BGRX", 0, 1).save(file)
 TRAY, SHOWME, SELECT = 0x8005, 0x8006, 1 << 16 | 0x400
 with open(os.path.join(os.path.dirname(exe), "mediacast.ini"), "w", encoding="utf-8") as f: f.write("last_dir=" + os.path.dirname(media) + "\ntray_hint=1\n")
-app = subprocess.Popen([exe, "--box", f"http://127.0.0.1:{port}/d.xml"]); time.sleep(2.5)
+ports = [port] + [p for p in os.environ.get("MORE", "").split(",") if p]
+app = subprocess.Popen([exe, "--box", ",".join(f"http://127.0.0.1:{p}/d.xml" for p in ports)]); time.sleep(2.5)
 try:
     main, mini = window("MediaCastWindow"), window("MediaCastMini")
     send(main, 0x100, 0x28, 0, .2); send(main, 0x100, 0x0D, 0, 4)          # Down, Enter: cast the first file
+    if len(ports) > 1:
+        def each():                                                         # what every TV is doing
+            global port
+            r = []
+            for port in ports: r.append(state())
+            return r
+        row = lambda i: 48 + 54 * min(i, 3) + 27                            # four fit; the chosen one is kept in view
+        n = len(ports) - 1; start = each(); one = start.index("PLAYING")
+        check("film is playing on one TV", start.count("PLAYING") == 1)
+        send(main, 0x10); send(mini, TRAY, 0, SELECT)
+        click(60, 24)
+        if len(sys.argv) > 4: picture(mini, sys.argv[4])
+        if n < 3: click(128, 168); check("the list covers the controls", each() == start)
+        send(mini, 0x100, 0x1B); check("Esc closes only the list", shown(mini))
+        send(mini, 0x100, 0x54)                                             # T, down to the last, Enter
+        for _ in ports: send(mini, 0x100, 0x28, 0, .1)
+        if len(sys.argv) > 4: time.sleep(.3); picture(mini, sys.argv[4] + ".last.png")
+        send(mini, 0x100, 0x0D)
+        send(mini, 0x100, 0x20); check("the last TV has nothing to play, and the first plays on", each() == start)
+        click(60, 24); send(mini, 0x20A, 120 * 9 << 16); click(100, row(one))  # wheel to the top, click the first
+        click(128, 168); time.sleep(1); check("clicking a TV controls it", each()[one] == "PAUSED_PLAYBACK")
+        send(main, 0x111, 0x1800 << 16 | 104); check("taskbar buttons follow", each()[one] == "PLAYING")
+        raise SystemExit(print("FAILED" if bad else "all switching checks passed") or bad != 0)
     if "HUNG" in os.environ:
         log = lambda: open(os.path.join(os.path.dirname(exe), "mediacast.log"), encoding="utf-8").read()
         time.sleep(2); send(mini, TRAY, 0, SELECT)

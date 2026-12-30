@@ -38,6 +38,7 @@ Drop files or a folder on the window to cast them, or on "Up next" to queue them
 drag it out to keep it in sight).
 
 - Click the icon for a mini player: seek, play, skip, volume. The playback keys above work in it, and Esc closes it.
+  With several TVs, click the TV's name in it (or press T) to pick which one it and the taskbar buttons control.
 - Right-click it for **Open MediaCast** and **Exit**. Exit is what quits, after asking if a TV is playing from this PC.
 - Starting MediaCast again also brings the window back.
 

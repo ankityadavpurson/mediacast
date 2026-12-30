@@ -94,6 +94,7 @@ struct MiniState {
     D2D1_RECT_F seek{}, vol{};
 } mini;
 HWND miniWnd;
+bool miniPicking = false;              // it lists the TVs instead of the controls
 void swapMini() {
     std::swap(rt, mini.rt); std::swap(brush, mini.brush); std::swap(hots, mini.hots); std::swap(hover, mini.hover);
     std::swap(pressed, mini.pressed); std::swap(scale, mini.scale); std::swap(seekRect, mini.seek); std::swap(volRect, mini.vol);
@@ -288,7 +289,17 @@ void paintPlayer(D2D1_RECT_F r, bool compact = false) {   // compact = the mini 
     float badgeRight = r.right - kPad;
     if (compact) {
         auto open = rc(r.right - kIconInset - kIcon, r.top + 8, kIcon, kIcon);
-        card(r, S.device, 220);
+        bool several = TVs.size() > 1;          // then the name is a button that lists them
+        std::wstring name = S.device;
+        CharUpperBuffW(name.data(), (DWORD)name.size());
+        float nw = std::min(textWidth(name, 13, Bold) + name.size() * 1.3f + 2, several ? 190.f : 220.f);
+        card(r, S.device, nw);
+        if (several) {
+            auto pick = rc(r.left + kIconInset, r.top + 8, nw + 36, kIcon);
+            if (isHover(PickerBtn) || miniPicking) outline(pick, isHover(PickerBtn) ? T.strong : T.line);
+            text(miniPicking ? L"\xE70E" : L"\xE70D", rc(pick.right - 24, pick.top, 16, kIcon), 12, T.muted, Icon | Center);
+            hot(pick, PickerBtn);
+        }
         smallIcon(open, OpenApp, 0, L"\xE8A7");
         badgeRight = open.left - 4;
     } else card(r, L"Now playing");
@@ -450,6 +461,39 @@ Facts tvFacts() {
     return f;
 }
 // Drops down from the TV's name.
+void tvRow(D2D1_RECT_F a, int i, bool canForget) {   // one TV: its light, name, what it plays and its state
+    auto& t = TVs[i];
+    float mid = (a.top + a.bottom) / 2, x = a.left + 31;
+    if (t.selected) fill(a, T.soft, .2f);
+    else if (i == pickerRow || isHover(TvRow, i) || isHover(TvForget, i)) fill(a, T.bg);
+    fill(rc(a.left + 11, mid - 4, 8, 8), t.online ? T.success : t.searching ? T.warning : T.danger);
+    hot(a, TvRow, i);
+    float end;
+    if (canForget && !t.online && !t.selected && !t.id.empty()) {   // gone for good? then it can go from the list
+        auto b = rc(a.right - 7 - kIcon, mid - kIcon / 2, kIcon, kIcon);
+        smallIcon(b, TvForget, i, L"\xE711");
+        end = b.left;
+    } else end = stateBadge(a.right - 13, mid, t.online, t.searching, t.casting, t.state);
+    text(t.name, {x, mid - 20, end - 10, mid}, 14, T.text, Bold);
+    bool busy = !t.title.empty() && (t.state == "PLAYING" || t.state == "PAUSED_PLAYBACK");
+    text(!t.online ? (t.searching ? L"Searching\x2026" : L"Not reachable") : busy ? clockText(t.pos) + L"  " + t.title : L"Nothing playing",
+         {x, mid, end - 10, mid + 18}, 12, t.online || t.searching ? T.muted : T.dangerText);
+    line(a.left, a.right, a.bottom - 1);
+}
+int firstTv(int shown) { return std::clamp(pickerRow - shown + 1, 0, std::max(0, (int)TVs.size() - shown)); }   // keeps pickerRow in view
+// In place of the mini player's controls.
+void paintMiniPicker(D2D1_RECT_F r) {
+    constexpr float row = 54;
+    int shown = (int)((r.bottom - r.top) / row), first = firstTv(shown);
+    fill(r, T.card);
+    outline(r, T.line);
+    hots.erase(std::remove_if(hots.begin(), hots.end(), [&](auto& h) { return h.r.top >= r.top; }), hots.end());
+    for (int i = first; i < std::min((int)TVs.size(), first + shown); i++) tvRow(rc(r.left + 1, r.top + 1 + (i - first) * row, r.right - r.left - 2, row - (i - first == shown - 1)), i, false);
+    if (int n = (int)TVs.size(); n > shown) {   // there are more: a mark on the right shows where this part is
+        float h = r.bottom - r.top - 2;
+        fill(rc(r.right - 5, r.top + 1 + h * first / n, 4, h * shown / n), T.muted);
+    }
+}
 void paintPicker(float W, float H) {
     constexpr float row = 56, width = 460;
     D2D1_RECT_F button{};
@@ -463,30 +507,14 @@ void paintPicker(float W, float H) {
     hot(rc(0, 0, W, H), PanelClose);
     float y = button.bottom - 1, room = H - y - kPad - kHead - 2;
     int shown = std::max(1, std::min((int)TVs.size(), (int)(room / row)));
-    int first = std::clamp(pickerRow - shown + 1, 0, (int)TVs.size() - std::min(shown, (int)TVs.size()));
+    int first = firstTv(shown);
     auto r = rc(kPad, y, width, shown * row + kHead + 2);
     fill(r, T.card);
     outline(r, T.strong);
     hot(r, PanelBody);
     y += 1;
     for (int i = first; i < std::min((int)TVs.size(), first + shown); i++, y += row) {
-        auto& t = TVs[i];
-        auto a = rc(r.left + 1, y, width - 2, row);
-        if (t.selected) fill(a, T.soft, .2f);
-        else if (i == pickerRow || isHover(TvRow, i) || isHover(TvForget, i)) fill(a, T.bg);
-        fill(rc(r.left + 12, y + row / 2 - 4, 8, 8), t.online ? T.success : t.searching ? T.warning : T.danger);
-        hot(a, TvRow, i);
-        float end;
-        if (!t.online && !t.selected && !t.id.empty()) {       // gone for good? then it can go from the list
-            auto x = rc(r.right - 8 - kIcon, y + (row - kIcon) / 2, kIcon, kIcon);
-            smallIcon(x, TvForget, i, L"\xE711");
-            end = x.left;
-        } else end = stateBadge(r.right - 14, y + row / 2, t.online, t.searching, t.casting, t.state);
-        text(t.name, {r.left + 32, y + 8, end - 10, y + 28}, 14, T.text, Bold);
-        bool busy = !t.title.empty() && (t.state == "PLAYING" || t.state == "PAUSED_PLAYBACK");
-        text(!t.online ? (t.searching ? L"Searching\x2026" : L"Not reachable") : busy ? clockText(t.pos) + L"  " + t.title : L"Nothing playing",
-             {r.left + 32, y + 28, end - 10, y + 46}, 12, t.online || t.searching ? T.muted : T.dangerText);
-        line(a.left, a.right, y + row - 1);
+        tvRow(rc(r.left + 1, y, width - 2, row), i, true);
     }
     auto a = rc(r.left + 1, y, width - 2, kHead);
     if (isHover(TvSearch)) fill(a, T.bg);
@@ -578,6 +606,7 @@ void paintMini() {
         hots.clear();
         auto size = rt->GetSize();
         paintPlayer({0, 0, size.width, size.height}, true);
+        if (miniPicking) paintMiniPicker({0, kHead, size.width, size.height});
         if (!toast.empty()) paintToast(rc(0, 0, size.width, kHead), 12, Center | Bold | Wrap);
         endDraw(miniWnd);
     }
@@ -619,6 +648,7 @@ void refresh() {
     S = engine.tv()->snapshot();
     TVs = engine.tvs();
     pickerRow = std::clamp(pickerRow, 0, std::max(0, (int)TVs.size() - 1));
+    if (TVs.size() < 2) miniPicking = false;
     updateTray();
     updateThumbs();
 }
@@ -810,19 +840,23 @@ void showPanel(Panel p) {
     SetFocus(hwnd);
     redraw();
 }
-void openPicker() {
+void toSelectedRow() {
     refresh();
     for (int i = 0; i < (int)TVs.size(); i++) if (TVs[i].selected) pickerRow = i;
+}
+void openPicker() {
+    toSelectedRow();
     showPanel(Panel::Picker);
 }
-void pickTv(int i) {
-    if (i < 0 || i >= (int)TVs.size()) return;
+bool selectTv(int i) {
+    if (i < 0 || i >= (int)TVs.size()) return false;
     engine.select(TVs[i].id);
     dragSeek = dragVolume = -1;
     queueScroll = 0;
     refresh();
-    showPanel(Panel::None);
+    return true;
 }
+void pickTv(int i) { if (selectTv(i)) showPanel(Panel::None); }
 void toggleRemote() {
     if (!remote.running()) {
         if (!remote.start(testBox)) showToast(L"Could not start the phone remote", Tone::Error);
@@ -838,7 +872,10 @@ void toggleRemote() {
 void hideMini() {
     if (GetCapture() == miniWnd) ReleaseCapture();
     ShowWindow(miniWnd, SW_HIDE);
+    miniPicking = false;
 }
+void toggleMiniPicker() { toSelectedRow(); miniPicking = !miniPicking && TVs.size() > 1; redraw(); }
+void pickMiniTv(int i) { if (selectTv(i)) miniPicking = false; redraw(); }
 void showMain() {
     ShowWindow(hwnd, IsIconic(hwnd) ? SW_RESTORE : SW_SHOW);
     SetForegroundWindow(GetLastActivePopup(hwnd));   // the "Close MediaCast?" question, if it is open
@@ -1043,7 +1080,7 @@ LRESULT CALLBACK miniProc(HWND h, UINT m, WPARAM w, LPARAM l) {
         if (mini.pressed.id == SeekBar) { dragSeek = seekAt(x, mini.seek); redraw(); }
         if (mini.pressed.id == Volume) { dragVolumeTo(volumeAt(x, mini.vol)); redraw(); }
         Hot n = hitTest(x, y, mini.hots);
-        if (n.id != mini.hover.id) { mini.hover = n; redraw(); }
+        if (n.id != mini.hover.id || n.index != mini.hover.index) { mini.hover = n; redraw(); }
         TRACKMOUSEEVENT t{sizeof t, TME_LEAVE, h, 0};
         TrackMouseEvent(&t);
         return 0;
@@ -1062,7 +1099,11 @@ LRESULT CALLBACK miniProc(HWND h, UINT m, WPARAM w, LPARAM l) {
         if (dragSeek >= 0) { sayIfWaiting(); S.pos = dragSeek; engine.tv()->seekTo(dragSeek); }
         if (dragVolume >= 0) S.volume = dragVolume;
         ReleaseCapture();
-        if (p.id && p.id == n.id) click(p);
+        if (p.id && p.id == n.id && p.index == n.index) {
+            if (p.id == PickerBtn) toggleMiniPicker();
+            else if (p.id == TvRow) pickMiniTv(p.index);
+            else click(p);
+        }
         redraw();
         return 0;
     }
@@ -1071,8 +1112,17 @@ LRESULT CALLBACK miniProc(HWND h, UINT m, WPARAM w, LPARAM l) {
         if (mini.hover.id == mini.pressed.id) nudgeVolume(mini.pressed.id);
         SetTimer(h, kHoldTimer, 90, nullptr);
         return 0;
-    case WM_MOUSEWHEEL: if (S.volume >= 0) setVolume(S.volume + GET_WHEEL_DELTA_WPARAM(w) / 60); return 0;
-    case WM_KEYDOWN: if (w == VK_ESCAPE) hideMini(); else playKey(w); return 0;
+    case WM_MOUSEWHEEL:
+        if (miniPicking) { pickerRow = std::clamp(pickerRow - GET_WHEEL_DELTA_WPARAM(w) / 120, 0, (int)TVs.size() - 1); redraw(); }
+        else if (S.volume >= 0) setVolume(S.volume + GET_WHEEL_DELTA_WPARAM(w) / 60);
+        return 0;
+    case WM_KEYDOWN:
+        if (w == 'T' || (miniPicking && w == VK_ESCAPE)) toggleMiniPicker();
+        else if (w == VK_ESCAPE) hideMini();
+        else if (!miniPicking) playKey(w);
+        else if (w == VK_UP || w == VK_DOWN) { pickerRow = std::clamp(pickerRow + (w == VK_UP ? -1 : 1), 0, (int)TVs.size() - 1); redraw(); }
+        else if (w == VK_RETURN) pickMiniTv(pickerRow);
+        return 0;
     case WM_CLOSE: hideMini(); return 0;
     }
     return DefWindowProcW(h, m, w, l);
