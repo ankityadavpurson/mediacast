@@ -13,6 +13,10 @@ struct Item {
     static Item from(const std::wstring& target);
 };
 
+enum class Tone { Info, Warning, Error };   // how a message is coloured
+
+using Facts = std::vector<std::pair<std::wstring, std::wstring>>;   // label, value
+
 struct Snapshot {
     bool online = false, searching = true, casting = false;
     bool ours = false;        // the TV is playing what this app sent
@@ -22,8 +26,10 @@ struct Snapshot {
     int pos = 0, dur = 0, volume = -1;
     bool mute = false, autoNext = true;
     std::vector<Item> queue;
+    Facts about, nerd;        // for the TV details panel
     std::wstring message;     // last notice, for the phone page
     int messageId = 0;
+    Tone messageTone = Tone::Info;
     bool playing() const { return state == "PLAYING" || state == "TRANSITIONING"; }
     bool paused() const { return state == "PAUSED_PLAYBACK"; }
 };
@@ -33,7 +39,7 @@ struct Snapshot {
 class Engine {
 public:
     std::function<void()> onChange;                      // called on the worker
-    std::function<void(const std::wstring&)> onMessage;  // called on the worker
+    std::function<void(const std::wstring&, Tone)> onMessage;  // called on the worker
 
     void start(const std::wstring& settingsFile, const std::string& fixedBox = "");
     void stop();
@@ -57,6 +63,10 @@ public:
 
     std::wstring lastDir();
     void setLastDir(const std::wstring& d);
+    bool showNerd();
+    void setShowNerd(bool on);
+    bool showRemaining();
+    void setShowRemaining(bool on);
     std::string theme();
     void setTheme(const std::string& t);
     RemoteConfig remote();
@@ -76,14 +86,18 @@ private:
     void saveProgress();
     void save();
     void keepAwake();
-    void say(const std::wstring& s) {
-        { std::lock_guard g(m_); snap_.message = s; snap_.messageId++; }
-        if (onMessage) onMessage(s);
+    void say(const std::wstring& s, Tone t = Tone::Info) {
+        { std::lock_guard g(m_); snap_.message = s; snap_.messageId++; snap_.messageTone = t; }
+        if (onMessage) onMessage(s, t);
     }
     void changed() { if (onChange) onChange(); }
     std::string avt(const char* a, const std::string& x = "") { return soap(*box_, Service::AVTransport, a, x); }
     std::string rc(const char* a, const std::string& x = "") { return soap(*box_, Service::RenderingControl, a, x); }
     void needBox();
+    void playbackCommand(const char* action, const std::string& args, const char* wanted = "");
+    bool seekable();
+    void updateDetails();
+    std::string tvState(const std::string& positionInfo = "");
 
     std::mutex m_;                 // guards snap_, settings_, commands_
     std::condition_variable cv_;
@@ -94,16 +108,24 @@ private:
     std::string fixedBox_;
     std::thread thread_;
     bool quit_ = false;
-    std::atomic<int> wantVolume_{-1};
+    std::atomic<int> wantVolume_{-1}, wantSkip_{0};
+    std::atomic<bool> playPausePending_{false};
 
     // Worker thread only:
     MediaServer server_;
     std::optional<Device> box_;
     std::optional<Item> current_;
+    std::optional<Item> stale_;     // sent before this app was restarted: on the TV, but its stream is gone
     std::string curUrl_, lastState_;
+    std::string rawUri_;           // last position the TV itself gave, and for what
+    int rawPos_ = 0;
+    std::string rawState_, formats_, lastError_, curMime_;
+    int replyMs_ = 0;
+    unsigned long long sentBefore_ = 0;
+    Clock::time_point sentAt_{};
     int curDur_ = 0, lastPos_ = 0, resumeAt_ = 0, failures_ = 0, polls_ = 0;
     bool wasPlaying_ = false, saveWarned_ = false;
     int holdTarget_ = 0;           // shown until the box catches up with a skip
     bool holding_ = false, holdPaused_ = false;
-    Clock::time_point holdUntil_{}, lastSearch_{}, lastSave_{}, pausedSince_{}, nextPoll_{};
+    Clock::time_point holdUntil_{}, lastSearch_{}, lastSave_{}, movingUntil_{}, pausedSince_{}, nextPoll_{};
 };

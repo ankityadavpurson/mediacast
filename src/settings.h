@@ -15,6 +15,9 @@ struct Settings {
     std::wstring lastDir;
     std::string  boxLocation, boxName;
     std::string  theme;                 // "light", "dark" or empty to follow Windows
+    std::string  lastUrl;               // what this app last sent to the TV...
+    std::wstring lastTarget;            // ...and the file or link it was
+    bool showRemaining = false, showNerd = false;
     bool autoNext = true;
     int  x = CW_USEDEFAULT, y = CW_USEDEFAULT, w = 0, h = 0;   // window, in pixels
     RemoteConfig remote;

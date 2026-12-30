@@ -46,7 +46,7 @@ std::string str(const char* k, const std::wstring& v) { return std::string("\"")
 std::string statusJson(const Snapshot& s) {
     std::string r = "{" + flag("online", s.online) + flag("searching", s.searching) + flag("casting", s.casting) + flag("mute", s.mute) +
         flag("autoNext", s.autoNext) + str("device", s.device) + str("title", s.title) + str("state", toWide(s.state)) + num("pos", s.pos) +
-        num("dur", s.dur) + num("volume", s.volume) + str("message", s.message) + num("messageId", s.messageId) + "\"queue\":[";
+        num("dur", s.dur) + num("volume", s.volume) + str("message", s.message) + num("messageId", s.messageId) + num("messageTone", (int)s.messageTone) + "\"queue\":[";
     for (size_t i = 0; i < s.queue.size(); i++) r += (i ? "," : "") + jsonText(s.queue[i].title);
     return r + "]}";
 }

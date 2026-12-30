@@ -55,14 +55,14 @@ int main() {
     Settings a, b;
     a.remote = {true, "012345", {std::string(32, 'a'), std::string(32, 'b')}};
     std::wstring hindi = L"X:\\\x092B\x093F\x0932\x094D\x092E = 1.mkv", f = exeDir() + L"\\unit-test.ini";
-    a.lastDir = L"X:\\a=b"; a.autoNext = false; a.theme = "light"; a.x = -5; a.y = 6; a.w = 700; a.h = 800;
+    a.lastDir = L"X:\\a=b"; a.autoNext = false; a.theme = "light"; a.lastUrl = "http://x/media?t=1"; a.lastTarget = hindi; a.showRemaining = a.showNerd = true; a.x = -5; a.y = 6; a.w = 700; a.h = 800;
     a.remember(hindi, 600, 6000);
     a.remember(L"short", 30, 6000);
     a.remember(L"done", 5900, 6000);
     CHECK(a.resume.size() == 1 && a.save(f));
     b.load(f);
     DeleteFileW(f.c_str());
-    CHECK(b.theme == "light" && b.remote.on && b.remote.pin == "012345" && b.remote.sessions == a.remote.sessions);
+    CHECK(b.lastUrl == a.lastUrl && b.lastTarget == hindi && b.showRemaining && b.showNerd && b.theme == "light" && b.remote.on && b.remote.pin == "012345" && b.remote.sessions == a.remote.sessions);
     CHECK(b.lastDir == a.lastDir && !b.autoNext && b.x == -5 && b.h == 800 && b.resume.count(hindi) && b.resume[hindi].pos == 600);
     puts(bad ? "FAILED" : "all unit checks passed");
     return bad != 0;

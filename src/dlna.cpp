@@ -12,7 +12,7 @@ namespace {
 struct HClose { void operator()(void* h) const { if (h) WinHttpCloseHandle(h); } };
 using HInet = std::unique_ptr<void, HClose>;
 
-struct Response { int status = 0; std::string body; };   // status 0 = unreachable
+struct Response { int status = 0; std::string body; bool timedOut = false; };   // status 0 = no answer
 
 Response request(const wchar_t* method, const std::string& url, const std::wstring& headers, const std::string& body, int timeoutMs) {
     static HInet session(WinHttpOpen(L"MediaCast", WINHTTP_ACCESS_TYPE_NO_PROXY, nullptr, nullptr, 0));
@@ -27,9 +27,13 @@ Response request(const wchar_t* method, const std::string& url, const std::wstri
     if (!con) return r;
     HInet req(WinHttpOpenRequest(con.get(), method, path, nullptr, nullptr, nullptr, 0));
     if (!req) return r;
-    WinHttpSetTimeouts(req.get(), timeoutMs, timeoutMs, timeoutMs, timeoutMs);
+    int connectMs = std::min(timeoutMs, 5000);
+    WinHttpSetTimeouts(req.get(), connectMs, connectMs, connectMs, timeoutMs);
     if (!WinHttpSendRequest(req.get(), headers.empty() ? nullptr : headers.c_str(), (DWORD)-1L, (void*)body.data(), (DWORD)body.size(), (DWORD)body.size(), 0)
-        || !WinHttpReceiveResponse(req.get(), nullptr)) return r;
+        || !WinHttpReceiveResponse(req.get(), nullptr)) {
+        r.timedOut = GetLastError() == ERROR_WINHTTP_TIMEOUT;
+        return r;
+    }
     DWORD status = 0, n = sizeof status;
     WinHttpQueryHeaders(req.get(), WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, nullptr, &status, &n, nullptr);
     char buf[8192];
@@ -89,6 +93,12 @@ std::optional<Device> parseDescription(const std::string& location, const std::s
     d.host = d.host.substr(0, d.host.find(':'));
     d.name = xmlUnescape(xmlTag(xml, "friendlyName"));
     if (d.name.empty()) d.name = "Media Renderer";
+    auto get = [&](const char* tag) { return xmlUnescape(xmlTag(xml, tag)); };
+    d.maker = get("manufacturer");
+    d.model = get("modelName");
+    d.about = get("modelDescription");
+    d.id = get("UDN");
+    d.dlna = get("X_DLNADOC");
     size_t p = 0;
     while (auto svc = xmlNext(xml, "service", p)) {
         std::string type = xmlTag(*svc, "serviceType"), url = xmlUnescape(xmlTag(*svc, "controlURL"));
@@ -96,6 +106,7 @@ std::optional<Device> parseDescription(const std::string& location, const std::s
         if (url.rfind("http://", 0) != 0) url = origin + (url[0] == '/' ? "" : "/") + url;
         if (type.find(":AVTransport:") != std::string::npos) d.avtUrl = url;
         else if (type.find(":RenderingControl:") != std::string::npos) d.rcUrl = url;
+        else if (type.find(":ConnectionManager:") != std::string::npos) d.cmUrl = url;
     }
     if (d.avtUrl.empty() || d.rcUrl.empty()) return std::nullopt;
     return d;
@@ -154,15 +165,19 @@ std::vector<Device> discover(int timeoutMs) {
 
 std::string soap(const Device& d, Service s, const std::string& action, const std::string& args) {
     bool avt = s == Service::AVTransport;
-    std::string urn = avt ? "urn:schemas-upnp-org:service:AVTransport:1" : "urn:schemas-upnp-org:service:RenderingControl:1";
+    bool cm = s == Service::ConnectionManager;
+    std::string urn = std::string("urn:schemas-upnp-org:service:") + (avt ? "AVTransport:1" : cm ? "ConnectionManager:1" : "RenderingControl:1");
     std::string body =
         "<?xml version=\"1.0\" encoding=\"utf-8\"?><s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\" "
         "s:encodingStyle=\"http://schemas.xmlsoap.org/soap/encoding/\"><s:Body><u:" + action + " xmlns:u=\"" + urn +
-        "\"><InstanceID>0</InstanceID>" + args + "</u:" + action + "></s:Body></s:Envelope>";
+        "\">" + (cm ? "" : "<InstanceID>0</InstanceID>") + args + "</u:" + action + "></s:Body></s:Envelope>";
     std::wstring h = L"Content-Type: text/xml; charset=\"utf-8\"\r\nSOAPACTION: \"" + toWide(urn + "#" + action) + L"\"\r\n";
-    auto r = request(L"POST", avt ? d.avtUrl : d.rcUrl, h, body, 5000);
+    // The TV answers Play, Seek and the like only once it has opened the film, which can
+    // take many seconds. Hanging up before that leaves it playing but claiming to be stopped.
+    bool question = action.rfind("Get", 0) == 0 || !avt;
+    auto r = request(L"POST", avt ? d.avtUrl : cm ? d.cmUrl : d.rcUrl, h, body, question ? 5000 : 30000);
     if (r.status == 200) return r.body;
-    if (!r.status) throw SoapError("The TV box is not reachable", 0);
+    if (!r.status) throw SoapError(r.timedOut ? "The TV took too long to answer" : "The TV box is not reachable", 0);
     int code = atoi(xmlTag(r.body, "errorCode").c_str());
     if (!code) code = r.status;
     std::string desc = xmlTag(r.body, "errorDescription");

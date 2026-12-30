@@ -23,7 +23,7 @@ int wmain(int argc, wchar_t** argv) {
     if (a[0] != L"status" && a[0] != L"cast") return 2;
 
     Engine e;
-    e.onMessage = [](const std::wstring& s) { printf("* %s\n", toUtf8(s).c_str()); fflush(stdout); };
+    e.onMessage = [](const std::wstring& s, Tone) { printf("* %s\n", toUtf8(s).c_str()); fflush(stdout); };
     e.start(exeDir() + L"\\mediacast-cli.ini", box);
     if (a[0] == L"cast") {
         std::vector<Item> v;

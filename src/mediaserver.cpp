@@ -194,6 +194,7 @@ void MediaServer::serve(SOCKET s) {
             return;
         }
         if (!sendAll(s, buf.data(), n, stopping_)) return;
+        sent_ += n;
         left -= n;
     }
     shutdown(s, SD_SEND);

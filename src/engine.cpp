@@ -27,7 +27,14 @@ void Engine::stop() {
     if (!thread_.joinable()) return;
     { std::lock_guard g(m_); quit_ = true; }
     cv_.notify_all();
-    thread_.join();
+    // The worker may be waiting up to 30 seconds for a slow TV. Progress is saved
+    // every few seconds, so write what we have and let the process end.
+    if (WaitForSingleObject(thread_.native_handle(), 3000) == WAIT_OBJECT_0) thread_.join();
+    else {
+        thread_.detach();
+        logLine("closing while the TV is still busy");
+        save();
+    }
     server_.stop();
 }
 Snapshot Engine::snapshot() { std::lock_guard g(m_); return snap_; }
@@ -65,12 +72,38 @@ void Engine::playQueued(size_t i) {
 void Engine::clearQueue() { { std::lock_guard g(m_); snap_.queue.clear(); } changed(); }
 void Engine::next() { post([this] { advance(true); }); }
 void Engine::playPause() {
-    post([this] {
+    // The TV can take seconds to react. Extra clicks meanwhile would undo the first.
+    if (playPausePending_.exchange(true)) return;
+    bool pause = snapshot().playing();   // what the button showed when it was pressed
+    post([this, pause] {
+        struct Done { std::atomic<bool>& b; ~Done() { b = false; } } done{playPausePending_};
         needBox();
-        auto s = snapshot();
-        if (s.playing()) { avt("Pause"); saveProgress(); }
-        else if (s.state == "NO_MEDIA_PRESENT") say(L"Pick a file to play first");
-        else avt("Play", "<Speed>1</Speed>");
+        std::string state = snapshot().state;
+        if (pause) {
+            bool stuck = Clock::now() < movingUntil_;   // playing, but the TV believes it is stopped
+            try {
+                if (stuck) avt("Pause"); else playbackCommand("Pause", "", "PAUSED_PLAYBACK");
+                saveProgress();
+            }
+            catch (const SoapError& e) {
+                if (!e.upnpCode || (!current_ && !stale_)) throw;
+                if (stale_) { auto now = snapshot(); std::lock_guard g(m_); settings_.remember(stale_->target, now.pos, now.dur); }
+                saveProgress();          // stuck: stopping works, and Play continues from the saved place
+                wasPlaying_ = false;
+                playbackCommand("Stop", "");
+                say(L"The TV wouldn't pause, so it was stopped. Play continues from here.", Tone::Warning);
+            }
+            return;
+        }
+        // A stopped film, or one sent before a restart, is sent again and resumes at its saved place.
+        if (stale_) return doCast(Item(*stale_));
+        if (current_ && (state == "STOPPED" || state == "NO_MEDIA_PRESENT")) return doCast(Item(*current_));
+        if (state == "NO_MEDIA_PRESENT") return say(L"Pick a file to play first", Tone::Warning);
+        try { playbackCommand("Play", "<Speed>1</Speed>", "PLAYING"); }
+        catch (const SoapError& e) {
+            if (!e.upnpCode || !current_) throw;
+            doCast(Item(*current_));
+        }
     });
 }
 void Engine::stopPlayback() {
@@ -79,11 +112,22 @@ void Engine::stopPlayback() {
         saveProgress();
         wasPlaying_ = false;
         resumeAt_ = 0;
-        avt("Stop");
+        playbackCommand("Stop", "");
     });
 }
-void Engine::seekBy(int d) { post([this, d] { auto s = snapshot(); if (s.playing() || s.paused()) doSeek(s.pos + d); }); }
-void Engine::seekTo(int p) { post([this, p] { auto s = snapshot(); if (s.playing() || s.paused()) doSeek(p); }); }
+void Engine::seekBy(int d) {
+    if (wantSkip_.fetch_add(d)) return;   // one is waiting already and will take this along
+    post([this] {
+        int by = wantSkip_.exchange(0);
+        if (by && seekable()) doSeek(snapshot().pos + by);
+    });
+}
+void Engine::seekTo(int p) { post([this, p] { if (seekable()) doSeek(p); }); }
+bool Engine::seekable() {
+    if (stale_) { say(L"Press Play first to continue this film", Tone::Warning); return false; }
+    auto s = snapshot();
+    return s.playing() || s.paused();
+}
 void Engine::setVolume(int v) {
     // While the slider moves only the newest value matters. Show it at once, so
     // quick repeated presses add up instead of starting from the old value.
@@ -112,11 +156,21 @@ void Engine::setAutoNext(bool on) {
     post([this] { save(); });
     changed();
 }
-void Engine::reconnect() { post([this] { if (!find()) say(L"TV box not found. Is it switched on and on this Wi-Fi?"); }); }
+void Engine::reconnect() { post([this] { if (!find()) say(L"TV box not found. Is it switched on and on this Wi-Fi?", Tone::Error); }); }
 
 std::wstring Engine::lastDir() { std::lock_guard g(m_); return settings_.lastDir; }
 void Engine::setLastDir(const std::wstring& d) {
     { std::lock_guard g(m_); if (settings_.lastDir == d) return; settings_.lastDir = d; }
+    post([this] { save(); });
+}
+bool Engine::showNerd() { std::lock_guard g(m_); return settings_.showNerd; }
+void Engine::setShowNerd(bool on) {
+    { std::lock_guard g(m_); settings_.showNerd = on; }
+    post([this] { save(); });
+}
+bool Engine::showRemaining() { std::lock_guard g(m_); return settings_.showRemaining; }
+void Engine::setShowRemaining(bool on) {
+    { std::lock_guard g(m_); settings_.showRemaining = on; }
     post([this] { save(); });
 }
 std::string Engine::theme() { std::lock_guard g(m_); return settings_.theme; }
@@ -141,7 +195,7 @@ void Engine::setWindowRect(int x, int y, int w, int h) {
 // ---- worker thread -----------------------------------------------------------
 void Engine::run() {
     // A pretend box on this PC needs no network access, so no firewall question either.
-    if (!server_.start(fixedBox_.rfind("http://127.", 0) == 0)) say(L"Could not start the file server; only links will play");
+    if (!server_.start(fixedBox_.rfind("http://127.", 0) == 0)) say(L"Could not start the file server; only links will play", Tone::Error);
     find();
     for (;;) {
         std::function<void()> cmd;
@@ -155,10 +209,11 @@ void Engine::run() {
             try { cmd(); }
             catch (const SoapError& e) {
                 logLine(e.what());
-                bool skip = e.upnpCode == 710 || e.upnpCode == 711;
-                say(skip ? L"The TV can't skip in this item" : toWide(e.what()));
+                if (e.upnpCode == 710 || e.upnpCode == 711) say(L"The TV can't skip in this item", Tone::Warning);
+                else if (e.upnpCode == 501 || e.upnpCode == 701) say(L"The TV is busy and didn't accept that. Try again in a moment.", Tone::Warning);
+                else say(toWide(e.what()), Tone::Error);
             }
-            catch (const std::exception& e) { logLine(e.what()); say(toWide(e.what())); }
+            catch (const std::exception& e) { logLine(e.what()); say(toWide(e.what()), Tone::Error); }
             { std::lock_guard g(m_); snap_.casting = false; }
             std::lock_guard g(m_);
             if (!commands_.empty()) continue;
@@ -175,6 +230,105 @@ void Engine::run() {
 
 void Engine::needBox() {
     if (!box_ && !find()) throw std::runtime_error("TV box not found. Is it switched on and on this Wi-Fi?");
+}
+
+// What the TV is doing. It can get stuck saying "stopped" while the film runs, so a
+// position that moves on counts as playing.
+std::string Engine::tvState(const std::string& positionInfo) {
+    auto asked = Clock::now();
+    std::string state = xmlTag(avt("GetTransportInfo"), "CurrentTransportState");
+    replyMs_ = (int)std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - asked).count();
+    rawState_ = state;
+    std::string pi = positionInfo.empty() ? avt("GetPositionInfo") : positionInfo;
+    std::string uri = xmlUnescape(xmlTag(pi, "TrackURI"));
+    int pos = parseHms(xmlTag(pi, "RelTime"));
+    bool moving = uri == rawUri_ && rawPos_ > 0 && pos > rawPos_ && pos - rawPos_ < 60;
+    bool same = uri == rawUri_ && pos == rawPos_;
+    if (state != "STOPPED") movingUntil_ = {};
+    else if (moving) movingUntil_ = Clock::now() + 4s;      // positions come in whole seconds
+    else if (!same) movingUntil_ = {};
+    rawUri_ = uri;
+    rawPos_ = pos;
+    return state == "STOPPED" && Clock::now() < movingUntil_ ? "PLAYING" : state;
+}
+
+// The TV refuses commands (501, 701) while it is still busy with the last one, and often
+// carries them out all the same. So watch for the result, and ask again only if none comes.
+void Engine::playbackCommand(const char* action, const std::string& args, const char* wanted) {
+    { std::lock_guard g(m_); snap_.casting = true; }   // the window shows "Loading" if this takes long
+    for (int attempt = 1;; attempt++) {
+        try { avt(action, args); return; }
+        catch (const SoapError& e) {
+            logLine(std::string(action) + ": " + e.what() + ", attempt " + std::to_string(attempt));
+            bool busy = e.upnpCode == 501 || e.upnpCode == 701;
+            SYSTEMTIME t;
+            GetLocalTime(&t);
+            char at[16];
+            sprintf_s(at, "%02d:%02d  ", t.wHour, t.wMinute);
+            lastError_ = at + std::string(action) + (e.upnpCode ? " refused, error " + std::to_string(e.upnpCode) : " got no answer");
+            if (e.upnpCode && !busy) throw;
+            changed();
+            if (!*wanted) {
+                if (!busy || attempt == 4) throw;
+                Sleep(1500);
+                continue;
+            }
+            for (int i = 0; i < attempt * 3; i++) {
+                Sleep(1000);
+                try { if (tvState() == wanted) { logLine(std::string(action) + " worked after all"); return; } }
+                catch (const SoapError&) { if (!e.upnpCode) throw; }
+            }
+            if (attempt == 3) throw;
+        }
+    }
+}
+
+void Engine::updateDetails() {
+    if (!box_) return;
+    auto w = [](const std::string& t) { return toWide(t.empty() ? "Not given" : t); };
+    Facts about{{L"IP address", w(box_->host)}, {L"Made by", w(box_->maker)}, {L"Model", w(box_->model)}, {L"Type", w(box_->about)}};
+
+    auto now = Clock::now();
+    unsigned long long sent = server_.sent();
+    double secs = std::chrono::duration<double>(now - sentAt_).count(), rate = secs > 0 && secs < 30 ? (sent - sentBefore_) * 8 / secs / 1e6 : 0;
+    sentBefore_ = sent;
+    sentAt_ = now;
+    char traffic[96];
+    sprintf_s(traffic, "%.1f MB sent, now %.1f Mbit/s, %d open", sent / 1048576.0, rate, server_.connections());
+    std::string from = curUrl_.substr(0, curUrl_.find("/media?"));   // without the private part of the address
+    Facts nerd{{L"TV reports", w(rawState_ + " at " + toHms(rawPos_))},
+               {L"Reply time", std::to_wstring(replyMs_) + L" ms"},
+               {L"Streaming from", current_ ? toWide(from) : L"Nothing sent yet"},
+               {L"File type", current_ ? w(curMime_) : L"Nothing sent yet"},
+               {L"Traffic", toWide(traffic)},
+               {L"Can play", w(formats_)},
+               {L"DLNA version", w(box_->dlna)},
+               {L"Device ID", w(box_->id)},
+               {L"Description", w(box_->location)},
+               {L"Last problem", lastError_.empty() ? L"None since the app opened" : toWide(lastError_)}};
+    std::lock_guard g(m_);
+    snap_.about = std::move(about);
+    snap_.nerd = std::move(nerd);
+}
+
+static std::string countFormats(const std::string& sink) {
+    int video = 0, audio = 0, image = 0;
+    std::vector<std::string> seen;
+    for (size_t p = 0; p < sink.size();) {
+        size_t e = std::min(sink.find(',', p), sink.size());
+        std::string one = sink.substr(p, e - p);        // http-get:*:video/mp4:DLNA...
+        p = e + 1;
+        size_t a = one.find(':', one.find(':') + 1);
+        if (one.rfind("http-get:", 0) != 0 || a == std::string::npos) continue;
+        std::string type = one.substr(a + 1, one.find_first_of(":;", a + 1) - a - 1);
+        if (std::find(seen.begin(), seen.end(), type) != seen.end()) continue;
+        seen.push_back(type);
+        video += type.rfind("video/", 0) == 0;
+        audio += type.rfind("audio/", 0) == 0;
+        image += type.rfind("image/", 0) == 0;
+    }
+    if (seen.empty()) return {};
+    return std::to_string(video) + " video, " + std::to_string(audio) + " audio and " + std::to_string(image) + " picture formats";
 }
 
 bool Engine::find() {
@@ -196,7 +350,12 @@ bool Engine::find() {
     }
     lastSearch_ = Clock::now();
     if (d) {
-        if (!box_ || box_->location != d->location) logLine("box: " + d->name + " at " + d->location);
+        if (!box_ || box_->location != d->location) {
+            logLine("box: " + d->name + " at " + d->location);
+            formats_.clear();
+            try { if (!d->cmUrl.empty()) formats_ = countFormats(xmlUnescape(xmlTag(soap(*d, Service::ConnectionManager, "GetProtocolInfo"), "Sink"))); }
+            catch (const SoapError&) {}
+        }
         box_ = d;
         failures_ = 0;
         server_.allow(d->host);
@@ -217,8 +376,8 @@ void Engine::poll() {
         if (!find()) return;
     }
     try {
-        std::string state = xmlTag(avt("GetTransportInfo"), "CurrentTransportState");
         std::string pi = avt("GetPositionInfo");
+        std::string state = tvState(pi);
         std::string uri = xmlUnescape(xmlTag(pi, "TrackURI"));
         int pos = parseHms(xmlTag(pi, "RelTime")), dur = parseHms(xmlTag(pi, "TrackDuration"));
         int vol = -1, mute = -1;
@@ -242,6 +401,17 @@ void Engine::poll() {
             wasPlaying_ = false;
             resumeAt_ = 0;
         }
+        stale_.reset();
+        if (!current_ && !uri.empty()) {
+            std::string sent;
+            std::wstring target;
+            { std::lock_guard g(m_); sent = settings_.lastUrl; target = settings_.lastTarget; }
+            if (uri == sent && !target.empty()) {
+                Item it = Item::from(target);
+                if (!it.url) stale_ = it;
+                else { current_ = it; curUrl_ = uri; curDur_ = dur; lastPos_ = pos; }   // a link plays on without us
+            }
+        }
         if (current_ && !dur) dur = curDur_;
 
         // After a skip the box reports the old position for a moment, and while
@@ -263,7 +433,10 @@ void Engine::poll() {
                 if (resumeAt_) {
                     int to = resumeAt_;
                     resumeAt_ = 0;
-                    try { doSeek(to); pos = to; say(L"Resumed from " + clockText(to) + L". Press Home to start over."); }
+                    // The TV remembers its own place, and may even have played on after we closed.
+                    bool there = pos >= to - 30 && pos <= to + 600;
+                    if (there) to = pos;
+                    try { if (!there) { doSeek(to); pos = to; } say(L"Resumed from " + clockText(to) + L". Press Home to start over."); }
                     catch (const SoapError& e) { logLine(e.what()); }
                 } else if (Clock::now() - lastSave_ > 10s) saveProgress();
             } else if (stopped && wasPlaying_) {
@@ -275,6 +448,7 @@ void Engine::poll() {
         }
         std::wstring title;
         if (current_) title = current_->title;
+        else if (stale_) title = stale_->title;
         else if (!stopped) title = toWide(xmlUnescape(xmlTag(xmlUnescape(xmlTag(pi, "TrackMetaData")), "title")));
         {
             std::lock_guard g(m_);
@@ -283,15 +457,16 @@ void Engine::poll() {
             snap_.pos = stopped ? 0 : pos;
             snap_.dur = dur;
             snap_.title = title;
-            snap_.ours = current_.has_value();
+            snap_.ours = current_ || stale_;
             snap_.servingFile = current_ && !current_->url;
             if (vol >= 0 && wantVolume_ < 0) snap_.volume = vol;
             if (mute >= 0) snap_.mute = mute;
         }
+        updateDetails();
         if (finished) {
             if (!current_->url) { std::lock_guard g(m_); settings_.resume.erase(current_->target); }
             try { advance(false); }
-            catch (const std::exception& e) { logLine(e.what()); say(toWide(e.what())); }
+            catch (const std::exception& e) { logLine(e.what()); say(toWide(e.what()), Tone::Error); }
             std::lock_guard g(m_);
             snap_.casting = false;
         }
@@ -325,27 +500,33 @@ void Engine::doCast(const Item& it) {
         : "http://" + localIpFor(box_->host) + ":" + std::to_string(server_.port()) + server_.publish(it.target, m);
     saveProgress();
     logLine("cast " + toUtf8(it.title) + " (" + toHms(dur) + ")");
-    avt("SetAVTransportURI", "<CurrentURI>" + xmlEscape(url) + "</CurrentURI><CurrentURIMetaData>" +
+    playbackCommand("SetAVTransportURI", "<CurrentURI>" + xmlEscape(url) + "</CurrentURI><CurrentURIMetaData>" +
         xmlEscape(didl(url, m, toUtf8(it.title), dur, size)) + "</CurrentURIMetaData>");
     current_ = it;
+    stale_.reset();
     curUrl_ = url;
+    curMime_ = m;
     curDur_ = dur;
     lastPos_ = 0;
     wasPlaying_ = holding_ = false;
-    resumeAt_ = 0;
+    resumeAt_ = rawPos_ = 0;
+    movingUntil_ = {};
     {   // the previous item's length must not limit where this one resumes
         std::lock_guard g(m_);
         snap_.pos = 0;
         snap_.dur = dur;
         snap_.state = "TRANSITIONING";
+        settings_.lastUrl = url;
+        settings_.lastTarget = it.target;
     }
     if (!it.url && dur) {
         std::lock_guard g(m_);
         auto r = settings_.resume.find(it.target);
         if (r != settings_.resume.end() && r->second.pos < dur) resumeAt_ = r->second.pos;
     }
+    save();
     Sleep(400);   // the box needs a moment between the two calls
-    avt("Play", "<Speed>1</Speed>");
+    playbackCommand("Play", "<Speed>1</Speed>", "PLAYING");
 }
 
 void Engine::doSeek(int pos) {
@@ -353,7 +534,8 @@ void Engine::doSeek(int pos) {
     pos = std::max(0, pos);
     if (s.dur) pos = std::min(pos, std::max(0, s.dur - 2));
     resumeAt_ = 0;
-    avt("Seek", "<Unit>REL_TIME</Unit><Target>" + toHms(pos) + "</Target>");
+    playbackCommand("Seek", "<Unit>REL_TIME</Unit><Target>" + toHms(pos) + "</Target>");
+    rawPos_ = std::max(1, pos);   // our own jump is not a sign of anything
     holding_ = true;
     holdTarget_ = lastPos_ = pos;
     holdPaused_ = s.paused();
@@ -380,7 +562,7 @@ void Engine::advance(bool userAsked) {
     }
     if (!n && folder) n = nextInFolder();
     if (n) { say(L"Next: " + n->title); doCast(*n); }
-    else if (userAsked) say(L"Nothing next in the queue or folder");
+    else if (userAsked) say(L"Nothing next in the queue or folder", Tone::Warning);
 }
 
 void Engine::saveProgress() {
@@ -392,7 +574,7 @@ void Engine::saveProgress() {
 void Engine::save() {
     bool ok;
     { std::lock_guard g(m_); ok = settings_.save(settingsFile_); }
-    if (!ok && !saveWarned_) { saveWarned_ = true; say(L"Can't save settings in this folder"); }
+    if (!ok && !saveWarned_) { saveWarned_ = true; say(L"Can't save settings in this folder", Tone::Error); }
 }
 void Engine::keepAwake() {
     // Also for the first half hour of a pause, so a tea break doesn't end the film.

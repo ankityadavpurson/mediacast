@@ -3,7 +3,8 @@
 
 struct Device {
     std::string name, host, location;   // location = description URL
-    std::string avtUrl, rcUrl;          // absolute control URLs
+    std::string avtUrl, rcUrl, cmUrl;   // absolute control URLs; cmUrl may be missing
+    std::string maker, model, about, id, dlna;   // as the device describes itself
 };
 
 struct SoapError : std::runtime_error {
@@ -11,7 +12,7 @@ struct SoapError : std::runtime_error {
     SoapError(const std::string& m, int c) : std::runtime_error(m), upnpCode(c) {}
 };
 
-enum class Service { AVTransport, RenderingControl };
+enum class Service { AVTransport, RenderingControl, ConnectionManager };
 
 std::vector<Device>   discover(int timeoutMs);
 std::optional<Device> describe(const std::string& location, int timeoutMs);
