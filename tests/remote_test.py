@@ -2,6 +2,7 @@
 Usage: python remote_test.py <port> <pin> <media file>"""
 import http.client, json, sys, urllib.parse
 port, pin, media = int(sys.argv[1]), sys.argv[2], sys.argv[3]
+if port == 8180: sys.exit("8180 may be the real app: start the test copy on its own port")
 bad = 0
 def req(m, path, form=None, cookie=None, host=None, mark=True):
     c = http.client.HTTPConnection("127.0.0.1", port, timeout=10)

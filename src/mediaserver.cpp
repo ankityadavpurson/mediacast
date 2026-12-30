@@ -61,18 +61,20 @@ void MediaServer::stop() {
     }
     while (active_) Sleep(5);
 }
-void MediaServer::allow(const std::string& ip) {
+void MediaServer::allow(int tv, const std::string& ip) {
     std::lock_guard g(m_);
-    inet_pton(AF_INET, ip.c_str(), &allowed_);
+    inet_pton(AF_INET, ip.c_str(), &clients_[tv].ip);
 }
-std::string MediaServer::publish(const std::wstring& path, const std::string& mime) {
+std::shared_ptr<Traffic> MediaServer::traffic(int tv) { std::lock_guard g(m_); return clients_[tv].traffic; }
+std::string MediaServer::publish(int tv, const std::wstring& path, const std::string& mime) {
     unsigned char r[16];
     if (BCryptGenRandom(nullptr, r, sizeof r, BCRYPT_USE_SYSTEM_PREFERRED_RNG)) throw std::runtime_error("No random numbers available");
     std::string token;
     for (unsigned char c : r) { token += "0123456789abcdef"[c >> 4]; token += "0123456789abcdef"[c & 15]; }
     std::lock_guard g(m_);
-    entries_.push_front({token, path, mime});
-    if (entries_.size() > 2) entries_.pop_back();
+    entries_.push_front({tv, token, path, mime});
+    int kept = 0;
+    std::erase_if(entries_, [&](const Entry& e) { return e.tv == tv && ++kept > 2; });
     return "/media?t=" + token;
 }
 
@@ -88,11 +90,12 @@ void MediaServer::acceptLoop() {
             continue;
         }
         std::lock_guard g(m_);
-        if (from.sin_addr.s_addr != allowed_.s_addr || open_.size() >= 32) { closesocket(s); continue; }
+        bool known = std::any_of(entries_.begin(), entries_.end(), [&](const Entry& e) { return clients_[e.tv].ip.s_addr == from.sin_addr.s_addr; });
+        if (!known || open_.size() >= 64) { closesocket(s); continue; }
         open_.insert(s);
         active_++;
-        std::thread([this, s] {
-            try { serve(s); } catch (...) {}
+        std::thread([this, s, ip = from.sin_addr] {
+            try { serve(s, ip); } catch (...) {}
             { std::lock_guard g2(m_); open_.erase(s); }
             if (stopping_) {   // drop what the TV has not taken, instead of lingering
                 linger now{1, 0};
@@ -125,7 +128,7 @@ static bool sendAll(SOCKET s, const char* p, size_t n, const std::atomic<bool>& 
     return true;
 }
 
-void MediaServer::serve(SOCKET s) {
+void MediaServer::serve(SOCKET s, in_addr from) {
     DWORD tmo = 10000, got;
     setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, (char*)&tmo, sizeof tmo);
     tcp_keepalive ka{1, 30000, 5000};
@@ -151,11 +154,14 @@ void MediaServer::serve(SOCKET s) {
     std::string target = req.substr(ps, req.find(' ', ps) - ps);
 
     Entry e;
+    std::shared_ptr<Traffic> traffic;
     {
         std::lock_guard g(m_);
-        for (auto& x : entries_) if (target == "/media?t=" + x.token) e = x;
+        for (auto& x : entries_)
+            if (target == "/media?t=" + x.token && clients_[x.tv].ip.s_addr == from.s_addr) { e = x; traffic = clients_[x.tv].traffic; }
     }
     if (e.token.empty()) return fail("404 Not Found");
+    struct Open { Traffic& t; Open(Traffic& t) : t(t) { t.open++; } ~Open() { t.open--; } } open{*traffic};
     HANDLE f = CreateFileW(e.path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, FILE_FLAG_SEQUENTIAL_SCAN, nullptr);
     if (f == INVALID_HANDLE_VALUE) { logLine("media: cannot open file, error " + std::to_string(GetLastError())); return fail("404 Not Found"); }
     struct Close { HANDLE h; ~Close() { CloseHandle(h); } } closer{f};
@@ -194,7 +200,7 @@ void MediaServer::serve(SOCKET s) {
             return;
         }
         if (!sendAll(s, buf.data(), n, stopping_)) return;
-        sent_ += n;
+        traffic->sent += n;
         left -= n;
     }
     shutdown(s, SD_SEND);

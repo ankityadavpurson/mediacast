@@ -28,11 +28,12 @@ int wmain(int argc, wchar_t** argv) {
     if (a[0] == L"cast") {
         std::vector<Item> v;
         for (size_t i = 1; i < a.size(); i++) v.push_back(Item::from(cleanTarget(a[i])));
-        e.castAll(v);
+        e.tv()->castAll(v);
     }
     for (int i = 0; a[0] == L"cast" || i < 6; i++) {
         Sleep(1000);
-        auto s = e.snapshot();
+        for (auto& one : e.tvs()) if (!one.selected) printf("  also: %s %s %s\n", toUtf8(one.name).c_str(), one.online ? "online" : "offline", one.state.c_str());
+        auto s = e.tv()->snapshot();
         printf("%s %s | %s | %s %s / %s | vol %d%s | queue %zu\n", toUtf8(s.device).c_str(), s.online ? "online" : "offline", s.state.c_str(),
                toUtf8(s.title).c_str(), toHms(s.pos).c_str(), toHms(s.dur).c_str(), s.volume, s.mute ? " muted" : "", s.queue.size());
         fflush(stdout);

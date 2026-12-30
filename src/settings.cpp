@@ -4,7 +4,17 @@
 #include <fstream>
 #include <sstream>
 
+KnownTv* Settings::tv(const std::string& id) {
+    for (auto& t : tvs) if (t.id == id) return &t;
+    return nullptr;
+}
+static std::string field(std::string s) {   // tabs separate the fields of a "tv" line
+    for (char& c : s) if ((unsigned char)c < 32) c = ' ';
+    return s;
+}
+
 void Settings::load(const std::wstring& file) {
+    KnownTv old;   // versions before several TVs were supported kept just one, without its id
     std::ifstream f(file, std::ios::binary);
     std::string line;
     while (std::getline(f, line)) {
@@ -13,14 +23,20 @@ void Settings::load(const std::wstring& file) {
         if (eq == std::string::npos) continue;
         std::string k = line.substr(0, eq), v = line.substr(eq + 1);
         if (k == "last_dir") lastDir = toWide(v);
-        else if (k == "box_location") boxLocation = v;
-        else if (k == "box_name") boxName = v;
+        else if (k == "tv") {
+            std::vector<std::string> p;
+            for (size_t a = 0; a <= v.size();) { size_t e = std::min(v.find('\t', a), v.size()); p.push_back(v.substr(a, e - a)); a = e + 1; }
+            if (p.size() == 6 && !p[0].empty() && !tv(p[0])) tvs.push_back({p[0], p[1], p[2], p[3], toWide(p[4]), p[5] != "0"});
+        }
+        else if (k == "selected_tv") selected = v;
+        else if (k == "box_location") old.location = v;
+        else if (k == "box_name") old.name = v;
         else if (k == "theme") theme = v;
-        else if (k == "last_url") lastUrl = v;
-        else if (k == "last_target") lastTarget = toWide(v);
+        else if (k == "last_url") old.lastUrl = v;
+        else if (k == "last_target") old.lastTarget = toWide(v);
         else if (k == "show_nerd") showNerd = v == "1";
         else if (k == "show_remaining") showRemaining = v == "1";
-        else if (k == "auto_next") autoNext = v != "0";
+        else if (k == "auto_next") old.autoNext = v != "0";
         else if (k == "remote") remote.on = v == "1";
         else if (k == "remote_pin") remote.pin = v;
         else if (k == "remote_phone") { if (v.size() == 32) remote.sessions.push_back(v); }
@@ -32,15 +48,17 @@ void Settings::load(const std::wstring& file) {
             if (s >> r.pos >> r.dur >> r.when && s.get() == ' ' && std::getline(s, path) && !path.empty()) resume[toWide(path)] = r;
         }
     }
+    if (tvs.empty() && !old.location.empty()) tvs.push_back(old);
 }
 bool Settings::save(const std::wstring& file) const {
     std::wstring tmp = file + L".tmp";
     {
         std::ofstream f(tmp, std::ios::binary | std::ios::trunc);
-        f << "last_dir=" << toUtf8(lastDir) << "\nbox_location=" << boxLocation << "\nbox_name=" << boxName
-          << "\ntheme=" << theme << "\nlast_url=" << lastUrl << "\nlast_target=" << toUtf8(lastTarget)
-          << "\nshow_remaining=" << showRemaining << "\nshow_nerd=" << showNerd << "\nauto_next=" << autoNext << "\nwindow=" << x << ',' << y << ',' << w << ',' << h << "\n";
+        f << "last_dir=" << toUtf8(lastDir) << "\nselected_tv=" << selected << "\ntheme=" << theme
+          << "\nshow_remaining=" << showRemaining << "\nshow_nerd=" << showNerd << "\nwindow=" << x << ',' << y << ',' << w << ',' << h << "\n";
         f << "remote=" << remote.on << "\nremote_pin=" << remote.pin << "\n";
+        for (auto& t : tvs) if (!t.id.empty())
+            f << "tv=" << field(t.id) << '\t' << field(t.name) << '\t' << field(t.location) << '\t' << field(t.lastUrl) << '\t' << field(toUtf8(t.lastTarget)) << '\t' << t.autoNext << "\n";
         for (auto& t : remote.sessions) f << "remote_phone=" << t << "\n";
         for (auto& [p, r] : resume) f << "resume=" << r.pos << ' ' << r.dur << ' ' << r.when << ' ' << toUtf8(p) << "\n";
         f.close();

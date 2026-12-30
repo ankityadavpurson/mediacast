@@ -43,12 +43,18 @@ std::string flag(const char* k, bool v) { return std::string("\"") + k + "\":" +
 std::string num(const char* k, long long v) { return std::string("\"") + k + "\":" + std::to_string(v) + ","; }
 std::string str(const char* k, const std::wstring& v) { return std::string("\"") + k + "\":" + jsonText(v) + ","; }
 
-std::string statusJson(const Snapshot& s) {
+std::string statusJson(const Snapshot& s, const std::vector<TvInfo>& tvs) {
     std::string r = "{" + flag("online", s.online) + flag("searching", s.searching) + flag("casting", s.casting) + flag("mute", s.mute) +
         flag("autoNext", s.autoNext) + str("device", s.device) + str("title", s.title) + str("state", toWide(s.state)) + num("pos", s.pos) +
         num("dur", s.dur) + num("volume", s.volume) + str("message", s.message) + num("messageId", s.messageId) + num("messageTone", (int)s.messageTone) + "\"queue\":[";
     for (size_t i = 0; i < s.queue.size(); i++) r += (i ? "," : "") + jsonText(s.queue[i].title);
-    return r + "]}";
+    r += "],\"tvs\":[";
+    for (size_t i = 0; i < tvs.size(); i++) {
+        auto& t = tvs[i];
+        r += (i ? ",{" : "{") + str("id", toWide(t.id)) + str("name", t.name) + str("title", t.title) + num("pos", t.pos) + flag("online", t.online) +
+            flag("searching", t.searching) + flag("casting", t.casting) + "\"state\":" + ::jsonText(t.state) + "}";
+    }
+    return r + "]," + str("tv", toWide(s.tv)) + "\"v\":2}";
 }
 std::string listingJson(const std::wstring& path) {
     std::unique_ptr<Listing> l(listFolder(path));
@@ -230,7 +236,12 @@ RemoteServer::Reply RemoteServer::handle(const std::string& method, const std::s
     if (method == "POST" && path == "/api/login") return login(parseForm(body)["pin"]);
     if (path.rfind("/api/", 0) != 0) return {404, "{}"};
     if (!signedIn(header(headers, "Cookie"))) return {401, "{}"};
-    if (method == "GET" && path == "/api/status") return {200, statusJson(engine_.snapshot())};
+    if (method == "GET" && path == "/api/status") {
+        // A phone keeps its own choice of TV; without one it follows the window.
+        std::string want = parseForm(q == std::string::npos ? "" : target.substr(q + 1))["tv"];
+        auto tv = want.empty() ? nullptr : engine_.tv(want);
+        return {200, statusJson((tv ? tv : engine_.tv())->snapshot(), engine_.tvs())};
+    }
     if (method == "GET" && path == "/api/browse") {
         auto f = parseForm(q == std::string::npos ? "" : target.substr(q + 1));
         std::wstring p = f.count("path") ? toWide(f["path"]) : engine_.lastDir();
@@ -269,27 +280,29 @@ RemoteServer::Reply RemoteServer::login(const std::string& pin) {
 RemoteServer::Reply RemoteServer::command(std::map<std::string, std::string> f) {
     std::string a = f["a"];
     int v = std::clamp(atoi(f["v"].c_str()), -86400, 864000);
-    if (a == "playpause") engine_.playPause();
-    else if (a == "stop") engine_.stopPlayback();
-    else if (a == "next") engine_.next();
-    else if (a == "skip") engine_.seekBy(v);
-    else if (a == "seek") engine_.seekTo(v);
-    else if (a == "volume") engine_.setVolume(v);
-    else if (a == "mute") engine_.setMute(v != 0);
-    else if (a == "autonext") engine_.setAutoNext(v != 0);
-    else if (a == "reconnect") engine_.reconnect();
-    else if (a == "clear") engine_.clearQueue();
+    auto tv = f["tv"].empty() ? engine_.tv() : engine_.tv(f["tv"]);
+    if (!tv) return {409, "{\"error\":\"That TV is no longer in the list\"}"};
+    if (a == "playpause") tv->playPause();
+    else if (a == "stop") tv->stopPlayback();
+    else if (a == "next") tv->next();
+    else if (a == "skip") tv->seekBy(v);
+    else if (a == "seek") tv->seekTo(v);
+    else if (a == "volume") tv->setVolume(v);
+    else if (a == "mute") tv->setMute(v != 0);
+    else if (a == "autonext") tv->setAutoNext(v != 0);
+    else if (a == "reconnect") engine_.search();
+    else if (a == "clear") tv->clearQueue();
     else if (a == "remove" || a == "playqueued") {
         // The queue may have moved on since the phone last looked.
-        auto s = engine_.snapshot();
+        auto s = tv->snapshot();
         if (v < 0 || v >= (int)s.queue.size() || toUtf8(s.queue[v].title) != f["t"]) return {409, "{\"error\":\"The queue has changed\"}"};
-        if (a == "remove") engine_.removeQueued(v); else engine_.playQueued(v);
+        if (a == "remove") tv->removeQueued(v); else tv->playQueued(v);
     } else if (a == "cast" || a == "enqueue") {
         std::wstring t = cleanTarget(toWide(f["t"]));
         if (t.empty()) return {400, "{\"error\":\"Nothing to play\"}"};
         Item it = Item::from(t);
         if (!it.url && (!isLocalPath(it.target) || !mimeFor(it.target))) return {400, "{\"error\":\"Not a media file or link\"}"};
-        if (a == "cast") engine_.cast(it); else engine_.enqueue({it});
+        if (a == "cast") tv->cast(it); else tv->enqueue({it});
     } else return {400, "{\"error\":\"Unknown action\"}"};
     return {};
 }

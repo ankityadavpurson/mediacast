@@ -16,9 +16,14 @@ body{margin:0;background:var(--bg);color:var(--fg);font:14px/1.45 system-ui,"Seg
 .bar>div{max-width:560px;margin:auto;height:64px;display:flex;align-items:center;gap:12px}
 main{max-width:560px;margin:auto;padding:16px max(16px,env(safe-area-inset-right)) max(24px,env(safe-area-inset-bottom)) max(16px,env(safe-area-inset-left))}
 h1{font-size:16px;font-weight:700;letter-spacing:-.02em;margin:0}
-h2,.bar button,.main,.plain,.badge{font-size:12px;font-weight:600;text-transform:uppercase;letter-spacing:.1em}
+h2, .bar #theme,.main,.plain,.badge{font-size:12px;font-weight:600;text-transform:uppercase;letter-spacing:.1em}
 h2{margin:0;font-size:13px}
 .sub{color:var(--mut);font-size:13px}
+#tvBtn{display:flex;align-items:center;gap:10px;min-width:0;font-size:15px;font-weight:600;padding:0 12px}
+#tvName{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#tvBtn svg{flex:none;width:16px;height:16px;color:var(--mut)}
+.item[aria-current=true]{background:color-mix(in srgb,var(--soft) 20%,transparent)}
+.item .dot{margin-right:0}
 #sub{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .dot{flex:none;width:8px;height:8px;background:var(--bad)}
 .dot.on{background:var(--ok)}
@@ -83,7 +88,8 @@ document.documentElement.dataset.theme=localStorage.theme||(matchMedia("(prefers
 </head>
 <body>
 <header class="bar"><div>
-  <h1>MediaCast</h1><span class="dot" id="dot"></span>
+  <h1 id="brand">MediaCast</h1>
+  <button id="tvBtn" hidden aria-expanded="false" aria-controls="tvs"><span class="dot" id="tvDot"></span><span id="tvName"></span><svg class="line" viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></svg></button>
   <div class="sub" id="sub" role="status">Connecting…</div>
   <button id="theme" aria-label="Switch light or dark theme" style="padding:0"><svg class="line" viewBox="0 0 24 24"><path id="themeIcon"/></svg></button>
 </div></header>
@@ -99,6 +105,11 @@ document.documentElement.dataset.theme=localStorage.theme||(matchMedia("(prefers
 </form>
 
 <div id="app" hidden>
+  <section class="card" id="tvs" hidden>
+    <div class="head"><h2>Choose a TV</h2></div>
+    <div id="tvList"></div>
+    <div class="foot"><button class="wide" id="tvSearch">Search again</button></div>
+  </section>
   <section class="card">
     <div class="head"><h2>Now playing</h2><span class="badge" id="state"></span></div>
     <div class="body">
@@ -139,12 +150,13 @@ document.documentElement.dataset.theme=localStorage.theme||(matchMedia("(prefers
 <script>
 "use strict";
 const $ = id => document.getElementById(id);
+let tv = localStorage.tv || "";       // this phone's own choice; empty follows the PC
 let S = {}, folder = null, lastMessage = null, dragging = null, queueKey = "", timer;
 
 // tone: 0 information, 1 warning (amber), 2 error (red)
 function toast(t,tone=0){ const e=$("toast"); e.textContent=t; e.className="on"+["", " warn", " err"][tone]; clearTimeout(toast.t); toast.t=setTimeout(()=>e.classList.remove("on"),tone?6000:3000); }
 function clock(s){ s=Math.max(0,s|0); const p=n=>String(n).padStart(2,"0"), h=s/3600|0; return (h?h+":":"")+p((s%3600)/60|0)+":"+p(s%60); }
-function show(signedIn){ $("app").hidden=!signedIn; $("login").hidden=signedIn; }
+function show(signedIn){ $("app").hidden=!signedIn; $("login").hidden=signedIn; if(!signedIn){ $("brand").hidden=false; $("tvBtn").hidden=true; } }
 
 async function call(url, form){
   const o = form ? {method:"POST", headers:{"X-MediaCast":"1"}, body:new URLSearchParams(form)} : {};
@@ -153,7 +165,7 @@ async function call(url, form){
   return {ok:r.ok, status:r.status, ...j};
 }
 async function act(a, v="", t=""){
-  try { const r=await call("/api/do",{a,v,t}); if(!r.ok) toast(r.error||"That didn't work",1); else setTimeout(poll,250); return r.ok; }
+  try { const r=await call("/api/do",{a,v,t,tv:S.tv||""}); if(!r.ok) toast(r.error||"That didn't work",1); else setTimeout(poll,250); return r.ok; }
   catch(e){ if(e!==401) toast("Can't reach MediaCast on the PC",2); }
 }
 
@@ -168,9 +180,28 @@ function showDur(){
   $("dur").textContent = S.dur>0 ? (localStorage.remaining ? "-"+clock(S.dur-p) : clock(S.dur)) : S.state==="PLAYING" ? "live" : "--:--";
 }
 
+const words = {PLAYING:"Playing",PAUSED_PLAYBACK:"Paused",TRANSITIONING:"Loading"};
+let tvKey="";
+function renderTvs(){
+  const key=JSON.stringify([S.tv,S.tvs.map(t=>[t.id,t.name,t.title,t.online,t.searching,t.state])]);
+  if (key===tvKey) return;
+  tvKey=key;
+  $("tvList").replaceChildren(...S.tvs.map(t=>{
+    const go=button("go","",t.name,()=>choose(t.id)), s=document.createElement("small"), d=document.createElement("span"), row=item(d,go);
+    const busy=t.online && t.title && (t.state==="PLAYING"||t.state==="PAUSED_PLAYBACK");
+    s.textContent = !t.online ? (t.searching ? "Searching…" : "Not reachable") : busy ? words[t.state]+": "+t.title : "Nothing playing";
+    go.append(s); d.className="dot"+(t.online?" on":""); row.setAttribute("aria-current",t.id===S.tv);
+    return row;
+  }));
+}
+function choose(id){ tv=localStorage.tv=id; lastMessage=null; dragging=null; showTvs(false); poll(); }
+function showTvs(on){ $("tvs").hidden=!on; $("tvBtn").setAttribute("aria-expanded",on); if(on) scrollTo({top:0}); }
+
 function render(){
-  $("dot").classList.toggle("on",S.online);
-  $("sub").textContent = S.device + (S.online ? "" : S.searching ? " · searching…" : " · not reachable");
+  $("brand").hidden=true; $("tvBtn").hidden=false;
+  $("tvDot").classList.toggle("on",S.online); $("tvName").textContent=S.device;
+  $("sub").textContent = S.online ? "" : S.searching ? "Searching…" : "Not reachable";
+  renderTvs();
   const playing=S.state==="PLAYING"||S.state==="TRANSITIONING", paused=S.state==="PAUSED_PLAYBACK";
   $("title").textContent = S.online && S.title || "Nothing playing";
   const load=S.casting||S.state==="TRANSITIONING";
@@ -198,13 +229,13 @@ function render(){
 async function poll(){
   clearTimeout(timer);
   if (!document.hidden) try {
-    S=await call("/api/status");
+    S=await call("/api/status?tv="+encodeURIComponent(tv));
     const first=$("app").hidden;
     show(true); render();
     if (first) browse(localStorage.folder);
   } catch(e){
     if (e===401) return;                     // wait for the PIN
-    $("dot").classList.remove("on"); $("sub").textContent="Can't reach MediaCast. Is it open on the PC?";
+    $("tvDot").classList.remove("on"); $("sub").textContent="Can't reach MediaCast. Is it open on the PC?";
   }
   timer=setTimeout(poll,1000);
 }
@@ -236,6 +267,8 @@ function setTheme(t){
 setTheme(document.documentElement.dataset.theme);
 $("theme").onclick=()=>{ const t=document.documentElement.dataset.theme==="dark"?"light":"dark"; localStorage.theme=t; setTheme(t); };
 document.querySelectorAll("[data-a]").forEach(b=>b.onclick=()=>act(b.dataset.a,b.dataset.v));
+$("tvBtn").onclick=()=>showTvs($("tvs").hidden);
+$("tvSearch").onclick=()=>{ act("reconnect"); toast("Searching for TVs…"); };
 $("dur").onclick=()=>{ if(localStorage.remaining) localStorage.removeItem("remaining"); else localStorage.remaining=1; showDur(); };
 $("mute").onclick=()=>act("mute",S.mute?0:1);
 $("auto").onchange=e=>act("autonext",e.target.checked?1:0);

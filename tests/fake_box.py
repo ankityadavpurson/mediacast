@@ -2,14 +2,15 @@
 Usage: python fake_box.py [port] [speed] [refusals]
 speed 10 = plays ten times too fast; refusals 2 = refuses each command twice first, like a busy TV
 Environment: SLOW=7 answers Play after 7 s and refuses commands meanwhile, STUCK=1 says STOPPED while playing,
-MEMORY=1 starts a film near where it was last, as the Jio box does.
+NAME="Bedroom TV" sets its name, MEMORY=1 starts a film near where it was last, as the Jio box does.
 Logs every command and media request to stdout."""
-import os, re, sys, threading, time, html, urllib.request
+import os, re, sys, threading, time, html, http.client, urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 PORT = int(sys.argv[1]) if len(sys.argv) > 1 else 9100
 SPEED = float(sys.argv[2]) if len(sys.argv) > 2 else 1
 SLOW, STUCK, MEMORY = float(os.environ.get("SLOW", 0)), "STUCK" in os.environ, "MEMORY" in os.environ
 busy = [0.0]; places = {}
+NAME, HOST = os.environ.get("NAME", "Fake TV"), os.environ.get("HOST", "127.0.0.1")   # HOST=127.0.0.2 gives it its own address
 REFUSE = int(sys.argv[3]) if len(sys.argv) > 3 else 0
 tries = {}
 S = dict(state="NO_MEDIA_PRESENT", uri="", meta="", dur=0, base=0.0, at=0.0, vol=30, mute="0")
@@ -23,7 +24,10 @@ def pos():
     return p
 def fetch(uri):
     try:
-        r = urllib.request.urlopen(urllib.request.Request(uri, headers={"Range": "bytes=0-99999"}), timeout=5)
+        u = urllib.parse.urlparse(uri)
+        c = http.client.HTTPConnection(u.hostname, u.port or 80, timeout=5, source_address=(HOST, 0))
+        c.request("GET", u.path + ("?" + u.query if u.query else ""), headers={"Range": "bytes=0-99999"})
+        r = c.getresponse()
         log("MEDIA", r.status, r.headers["Content-Range"], len(r.read()), r.headers["Content-Type"])
     except Exception as e: log("MEDIA FAILED", e)
 class H(BaseHTTPRequestHandler):
@@ -32,7 +36,7 @@ class H(BaseHTTPRequestHandler):
         b = body.encode(); self.send_response(code); self.send_header("Content-Length", str(len(b))); self.end_headers(); self.wfile.write(b)
     def do_GET(self):
         svc = "".join(f"<service><serviceType>urn:schemas-upnp-org:service:{n}:1</serviceType><controlURL>/{n}</controlURL></service>" for n in ("AVTransport", "RenderingControl", "ConnectionManager"))
-        self.out(200, f"<root><device><friendlyName>Fake TV</friendlyName><manufacturer>Tests &amp; Co</manufacturer><modelName>Pretend 1</modelName><modelDescription>Pretend Media Renderer</modelDescription><UDN>uuid:13933a1c-0000-1ce7-9524-000000000000</UDN><dlna:X_DLNADOC>DMR-1.50</dlna:X_DLNADOC><serviceList>{svc}</serviceList></device></root>")
+        self.out(200, f"<root><device><friendlyName>{NAME}</friendlyName><manufacturer>Tests &amp; Co</manufacturer><modelName>Pretend 1</modelName><modelDescription>Pretend Media Renderer</modelDescription><UDN>uuid:13933a1c-0000-1ce7-9524-{PORT:012d}</UDN><dlna:X_DLNADOC>DMR-1.50</dlna:X_DLNADOC><serviceList>{svc}</serviceList></device></root>")
     def do_POST(self):
         body = self.rfile.read(int(self.headers["Content-Length"])).decode()
         act = self.headers["SOAPACTION"].strip('"').split("#")[1]
@@ -71,4 +75,4 @@ class H(BaseHTTPRequestHandler):
             elif act == "GetMute": r = {"CurrentMute": S["mute"]}
         self.out(200, f'<s:Envelope><s:Body><u:{act}Response>' + "".join(f"<{k}>{v}</{k}>" for k, v in r.items()) + f"</u:{act}Response></s:Body></s:Envelope>")
 log("fake box on", PORT)
-ThreadingHTTPServer(("127.0.0.1", PORT), H).serve_forever()
+ThreadingHTTPServer((HOST, PORT), H).serve_forever()

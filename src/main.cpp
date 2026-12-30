@@ -20,7 +20,7 @@ enum : UINT { WM_ENGINE = WM_APP + 1, WM_TOAST, WM_LISTING, WM_FILES };
 enum Id { None, Reconnect, Back, Play, Stop, Forward, Next, SeekBar, TimeBtn, Mute, Volume, VolumeDown, VolumeUp, CastBtn, Up, Refresh,
           FileRow, FileAdd, FileScroll, QueueRow, QueueRemove, QueueClear, AutoNext,
           ThemeBtn, RemoteBtn, PanelBody, PanelClose, RemoteSwitch, RemoteNewPin, CopyUrl, CopyPin,
-          InfoBtn, NerdSwitch, DetailRow };
+          InfoBtn, NerdSwitch, DetailRow, PickerBtn, TvRow, TvForget, TvSearch };
 constexpr UINT_PTR kToastTimer = 1, kHoldTimer = 2, kBusyTimer = 3;
 
 // Colours from Xedonium's styles.css (its --color-app-* and --color-status-* tokens).
@@ -58,9 +58,11 @@ const wchar_t* iconFont = L"Segoe Fluent Icons";
 Engine engine;
 Browser browser;
 RemoteServer remote(engine);
-enum class Panel { None, Remote, Tv } panel = Panel::None;
+enum class Panel { None, Remote, Tv, Picker } panel = Panel::None;
 bool testBox = false, showNerd = false;
-Snapshot S;
+Snapshot S;                           // the TV in view
+std::vector<TvInfo> TVs;              // all of them
+int pickerRow = 0;                    // chosen with the arrow keys
 Listing L;
 bool loading = true;
 std::wstring selectAfter;             // folder to highlight after going up
@@ -172,11 +174,18 @@ void card(D2D1_RECT_F r, const wchar_t* title) {
     label(title, rc(r.left + kPad, r.top, 260, kHead), 13, T.text);
     line(r.left, r.right, r.top + kHead);
 }
-void badge(float right, float cy, const std::wstring& s, UINT bg, UINT fg) {
+float badge(float right, float cy, const std::wstring& s, UINT bg, UINT fg) {   // returns its left edge
     float w = 14 + s.size() * 8.4f;
     auto r = rc(right - w, cy - 10, w, 20);
     fill(r, bg);
     label(s, r, 11, fg, Center);
+    return r.left;
+}
+float stateBadge(float right, float cy, bool online, bool searching, bool casting, const std::string& state) {
+    if (casting || state == "TRANSITIONING") return badge(right, cy, L"Loading", T.warnSolid, 0x000000);
+    if (!online) return badge(right, cy, searching ? L"Searching" : L"Offline", searching ? T.muted : T.dangerSolid, searching ? T.bg : 0xffffff);
+    if (state == "PLAYING") return badge(right, cy, L"Playing", T.successSolid, 0xffffff);
+    return badge(right, cy, state == "PAUSED_PLAYBACK" ? L"Paused" : state == "STOPPED" ? L"Stopped" : L"Idle", T.muted, T.bg);
 }
 void slider(D2D1_RECT_F r, float f, UINT c, bool thumb, bool lit) {
     float w = r.right - r.left, y = std::round((r.top + r.bottom) / 2), x = std::round(r.left + 7 + (w - 14) * f);
@@ -229,14 +238,22 @@ bool isCaptionButton(WPARAM ht) { return ht == HTMINBUTTON || ht == HTMAXBUTTON 
 void paintBar(float W) {
     float mid = kBarH / 2, y = mid - kCtl / 2;
     line(0, W, kBarH - 1);
-    fill(rc(kPad, mid - 4, 8, 8), S.online ? T.success : S.searching ? T.warning : T.danger);
     auto theme = rc(W - kPad - kCtl, y, kCtl, kCtl), phone = rc(theme.left - 8 - 168, y, 168, kCtl), again = rc(phone.left - 8 - 124, y, 124, kCtl);
     bool lost = !S.online && !S.searching;
     // The app's name is in the title bar just above, so this says which TV it is talking to.
-    float x = kPad + 20, end = (lost ? again : phone).left - kGap, nw = std::min(textWidth(S.device, 16, Bold), end - x - kIcon - 6);
+    // It is a button that opens the list of TVs.
+    float x = kPad + 12 + 8 + 12, end = (lost ? again : phone).left - kGap;
+    float nw = std::min(textWidth(S.device, 16, Bold), end - x - 40 - kIcon - 6);
+    auto pick = rc(kPad, y, x - kPad + nw + 36, kCtl);
+    bool open = panel == Panel::Picker;
+    fill(pick, T.bg);
+    outline(pick, open || isHover(PickerBtn) ? T.strong : T.line);
+    fill(rc(kPad + 12, mid - 4, 8, 8), S.online ? T.success : S.searching ? T.warning : T.danger);
     text(S.device, {x, 0, x + nw, kBarH}, 16, T.text, Bold);
-    smallIcon(rc(x + nw + 6, mid - kIcon / 2, kIcon, kIcon), InfoBtn, 0, L"\xE946");
-    if (!S.online) text(S.searching ? L"Searching\x2026" : L"Not reachable", {x + nw + 6 + kIcon + 6, 1, end, kBarH}, 13, S.searching ? T.muted : T.dangerText);
+    text(open ? L"\xE70E" : L"\xE70D", rc(x + nw + 10, y, 16, kCtl), 12, T.muted, Icon | Center);
+    hot(pick, PickerBtn);
+    smallIcon(rc(pick.right + 4, mid - kIcon / 2, kIcon, kIcon), InfoBtn, 0, L"\xE946");
+    if (!S.online) text(S.searching ? L"Searching\x2026" : L"Not reachable", {pick.right + 4 + kIcon + 6, 1, end, kBarH}, 13, S.searching ? T.muted : T.dangerText);
     if (lost) button(again, Reconnect, L"Reconnect", 12, Label);
     bool on = remote.running();
     button(phone, RemoteBtn, on ? L"" : L"Phone remote", 12, Label);
@@ -250,15 +267,14 @@ void paintBar(float W) {
 void paintPlayer(D2D1_RECT_F r) {
     card(r, L"Now playing");
     float x = r.left + kPad, w = r.right - r.left - 2 * kPad;
-    bool active = S.online && !S.title.empty(), busy = S.casting || S.state == "TRANSITIONING";
-    if (busy) badge(r.right - kPad, r.top + kHead / 2, L"Loading", T.warnSolid, 0x000000);
-    else if (!S.online) badge(r.right - kPad, r.top + kHead / 2, S.searching ? L"Searching" : L"Offline", S.searching ? T.muted : T.dangerSolid, S.searching ? T.bg : 0xffffff);
-    else if (S.state == "PLAYING") badge(r.right - kPad, r.top + kHead / 2, L"Playing", T.successSolid, 0xffffff);
-    else badge(r.right - kPad, r.top + kHead / 2, S.paused() ? L"Paused" : S.state == "STOPPED" ? L"Stopped" : L"Idle", T.muted, T.bg);
+    bool active = S.online && !S.title.empty();
+    stateBadge(r.right - kPad, r.top + kHead / 2, S.online, S.searching, S.casting, S.state);
 
     float y = r.top + kHead;
     text(active ? S.title : L"Nothing playing", rc(x, y + 14, w, 26), 16, T.text, Bold);
-    if (active && !S.ours && (S.playing() || S.paused())) text(L"Sent from another app", rc(x + 80, y + 70, w - 160, 18), 12, T.muted, Center);
+    std::wstring note = TVs.size() > 1 ? L"On " + S.device : L"";
+    if (active && !S.ours && (S.playing() || S.paused())) note += note.empty() ? L"Sent from another app" : L", sent from another app";
+    if (active) text(note, rc(x + 80, y + 70, w - 160, 18), 12, T.muted, Center);
 
     int pos = dragSeek >= 0 ? dragSeek : S.pos;
     bool canSeek = S.online && S.dur > 0 && (S.playing() || S.paused());
@@ -407,6 +423,52 @@ Facts tvFacts() {
     if (showNerd) f.insert(f.end(), S.nerd.begin(), S.nerd.end());
     return f;
 }
+// Drops down from the TV's name.
+void paintPicker(float W, float H) {
+    constexpr float row = 56, width = 460;
+    D2D1_RECT_F button{};
+    for (auto& h : hots) if (h.id == PickerBtn) button = h.r;
+    // Dim everything but the button the list hangs from, like the other panels do.
+    fill({0, 0, W, button.top}, 0x000000, .5f);
+    fill({0, button.top, button.left, button.bottom}, 0x000000, .5f);
+    fill({button.right, button.top, W, button.bottom}, 0x000000, .5f);
+    fill({0, button.bottom, W, H}, 0x000000, .5f);
+    hots.clear();
+    hot(rc(0, 0, W, H), PanelClose);
+    float y = button.bottom - 1, room = H - y - kPad - kHead - 2;
+    int shown = std::max(1, std::min((int)TVs.size(), (int)(room / row)));
+    int first = std::clamp(pickerRow - shown + 1, 0, (int)TVs.size() - std::min(shown, (int)TVs.size()));
+    auto r = rc(kPad, y, width, shown * row + kHead + 2);
+    fill(r, T.card);
+    outline(r, T.strong);
+    hot(r, PanelBody);
+    y += 1;
+    for (int i = first; i < std::min((int)TVs.size(), first + shown); i++, y += row) {
+        auto& t = TVs[i];
+        auto a = rc(r.left + 1, y, width - 2, row);
+        if (t.selected) fill(a, T.soft, .2f);
+        else if (i == pickerRow || isHover(TvRow, i) || isHover(TvForget, i)) fill(a, T.bg);
+        fill(rc(r.left + 12, y + row / 2 - 4, 8, 8), t.online ? T.success : t.searching ? T.warning : T.danger);
+        hot(a, TvRow, i);
+        float end;
+        if (!t.online && !t.selected && !t.id.empty()) {       // gone for good? then it can go from the list
+            auto x = rc(r.right - 8 - kIcon, y + (row - kIcon) / 2, kIcon, kIcon);
+            smallIcon(x, TvForget, i, L"\xE711");
+            end = x.left;
+        } else end = stateBadge(r.right - 14, y + row / 2, t.online, t.searching, t.casting, t.state);
+        text(t.name, {r.left + 32, y + 8, end - 10, y + 28}, 14, T.text, Bold);
+        bool busy = !t.title.empty() && (t.state == "PLAYING" || t.state == "PAUSED_PLAYBACK");
+        text(!t.online ? (t.searching ? L"Searching\x2026" : L"Not reachable") : busy ? clockText(t.pos) + L"  " + t.title : L"Nothing playing",
+             {r.left + 32, y + 28, end - 10, y + 46}, 12, t.online || t.searching ? T.muted : T.dangerText);
+        line(a.left, a.right, y + row - 1);
+    }
+    auto a = rc(r.left + 1, y, width - 2, kHead);
+    if (isHover(TvSearch)) fill(a, T.bg);
+    text(L"\xE72C", rc(r.left + 8, y, 16, kHead), 14, T.muted, Icon | Center);
+    bool looking = std::any_of(TVs.begin(), TVs.end(), [](auto& t) { return t.searching; });
+    text(looking ? L"Searching for TVs\x2026" : L"Search again", {r.left + 32, y, a.right, y + kHead}, 13, T.text);
+    hot(a, TvSearch);
+}
 void paintTvPanel(float W, float H) {
     constexpr float row = 26;
     Facts facts = tvFacts();
@@ -488,6 +550,7 @@ void paint() {
         paintCast(l.cast, l.field);
         if (panel == Panel::Remote) paintRemotePanel(W, H);
         if (panel == Panel::Tv) paintTvPanel(W, H);
+        if (panel == Panel::Picker) paintPicker(W, H);
         if (!toast.empty()) {
             float w = std::min(W - 40, 40 + toast.size() * 7.4f);
             auto t = rc(std::round((W - w) / 2), H - kPad - kCtl, w, kCtl);
@@ -501,6 +564,11 @@ void paint() {
     EndPaint(hwnd, &ps);
 }
 void redraw() { InvalidateRect(hwnd, nullptr, FALSE); }
+void refresh() {
+    S = engine.tv()->snapshot();
+    TVs = engine.tvs();
+    pickerRow = std::clamp(pickerRow, 0, std::max(0, (int)TVs.size() - 1));
+}
 
 // ---- theme -------------------------------------------------------------------
 bool windowsIsDark() {
@@ -533,7 +601,7 @@ void showToast(const std::wstring& s, Tone t = Tone::Info) {   // problems stay 
 }
 void openDir(const std::wstring& p) { loading = true; browser.open(p); redraw(); }
 void goUp() { if (!L.path.empty()) { selectAfter = L.path; openDir(parentDir(L.path)); } }
-void castFile(const std::wstring& p) { S.casting = true; engine.cast(Item::from(p)); redraw(); }
+void castFile(const std::wstring& p) { S.casting = true; engine.tv()->cast(Item::from(p)); redraw(); }
 void activate(int i) {
     if (loading || i < 0 || i >= (int)L.rows.size()) return;
     if (L.rows[i].dir) openDir(L.rows[i].path); else castFile(L.rows[i].path);
@@ -555,7 +623,7 @@ void select(int i) {
 }
 int seekAt(float x) { return (int)(std::clamp((x - seekRect.left - 7) / (seekRect.right - seekRect.left - 14), 0.f, 1.f) * S.dur); }
 int volumeAt(float x) { return (int)(std::clamp((x - volRect.left - 7) / (volRect.right - volRect.left - 14), 0.f, 1.f) * 100 + .5f); }
-void setVolume(int v) { S.volume = std::clamp(v, 0, 100); engine.setVolume(S.volume); redraw(); }
+void setVolume(int v) { S.volume = std::clamp(v, 0, 100); engine.tv()->setVolume(S.volume); redraw(); }
 
 void copyText(const std::string& utf8, bool secret, const wchar_t* done) {
     std::wstring t = toWide(utf8);
@@ -585,9 +653,22 @@ void copyText(const std::string& utf8, bool secret, const wchar_t* done) {
 }
 void showPanel(Panel p) {
     panel = p;
-    ShowWindow(edit, p != Panel::None ? SW_HIDE : SW_SHOW);   // the native box would show through
+    ShowWindow(edit, p == Panel::None ? SW_SHOW : SW_HIDE);   // the native box would show through
     SetFocus(hwnd);
     redraw();
+}
+void openPicker() {
+    refresh();
+    for (int i = 0; i < (int)TVs.size(); i++) if (TVs[i].selected) pickerRow = i;
+    showPanel(Panel::Picker);
+}
+void pickTv(int i) {
+    if (i < 0 || i >= (int)TVs.size()) return;
+    engine.select(TVs[i].id);
+    dragSeek = dragVolume = -1;
+    queueScroll = 0;
+    refresh();
+    showPanel(Panel::None);
 }
 void toggleRemote() {
     if (!remote.running()) {
@@ -612,6 +693,10 @@ void click(const Hot& h) {
     switch (h.id) {
         case ThemeBtn: engine.setTheme(dark ? "light" : "dark"); applyTheme(); break;
         case RemoteBtn: showPanel(Panel::Remote); break;
+        case PickerBtn: openPicker(); break;
+        case TvRow: pickTv(h.index); break;
+        case TvForget: if (h.index < (int)TVs.size()) { engine.forget(TVs[h.index].id); refresh(); } break;
+        case TvSearch: engine.search(); break;
         case InfoBtn: showPanel(Panel::Tv); break;
         case NerdSwitch: showNerd = !showNerd; engine.setShowNerd(showNerd); break;
         case DetailRow: { auto f = tvFacts(); if (h.index < (int)f.size()) copyText(toUtf8(f[h.index].second), false, (f[h.index].first + L" copied").c_str()); break; }
@@ -620,28 +705,28 @@ void click(const Hot& h) {
         case RemoteNewPin: remote.newPin(); showToast(L"New PIN set"); break;
         case CopyUrl: copyText(remoteUrl(), false, L"Address copied"); break;
         case CopyPin: copyText(remote.pin(), true, L"PIN copied"); break;
-        case Reconnect: engine.reconnect(); break;
-        case Back: engine.seekBy(-15); break;
-        case Forward: engine.seekBy(15); break;
-        case Play: engine.playPause(); break;
-        case Stop: engine.stopPlayback(); break;
-        case Next: engine.next(); break;
+        case Reconnect: engine.search(); break;
+        case Back: engine.tv()->seekBy(-15); break;
+        case Forward: engine.tv()->seekBy(15); break;
+        case Play: engine.tv()->playPause(); break;
+        case Stop: engine.tv()->stopPlayback(); break;
+        case Next: engine.tv()->next(); break;
         case TimeBtn: showRemaining = !showRemaining; engine.setShowRemaining(showRemaining); break;
-        case Mute: engine.setMute(!S.mute); break;
+        case Mute: engine.tv()->setMute(!S.mute); break;
         case CastBtn: castField(); break;
         case Up: goUp(); break;
         case Refresh: openDir(L.path); break;
         case FileRow: select(h.index); if (h.index < (int)L.rows.size() && L.rows[h.index].dir) activate(h.index); break;
-        case FileAdd: if (h.index < (int)L.rows.size()) { engine.enqueue({Item::from(L.rows[h.index].path)}); showToast(L"Added to queue"); } break;
-        case QueueRemove: engine.removeQueued(h.index); break;
-        case QueueClear: engine.clearQueue(); break;
-        case AutoNext: engine.setAutoNext(!S.autoNext); break;
+        case FileAdd: if (h.index < (int)L.rows.size()) { engine.tv()->enqueue({Item::from(L.rows[h.index].path)}); showToast(L"Added to queue"); } break;
+        case QueueRemove: engine.tv()->removeQueued(h.index); break;
+        case QueueClear: engine.tv()->clearQueue(); break;
+        case AutoNext: engine.tv()->setAutoNext(!S.autoNext); break;
         default: break;
     }
 }
 void drag(float x, float y) {
     if (pressed.id == SeekBar) dragSeek = seekAt(x);
-    else if (pressed.id == Volume) { int v = volumeAt(x); if (v != dragVolume) { dragVolume = v; engine.setVolume(v); } }
+    else if (pressed.id == Volume) { int v = volumeAt(x); if (v != dragVolume) { dragVolume = v; engine.tv()->setVolume(v); } }
     else if (pressed.id == FileScroll) {
         float h = scrollTrack.bottom - scrollTrack.top, total = L.rows.size() * kRowH;
         fileScroll = (y - dragOffset - scrollTrack.top) / (h - thumbH) * (total - h);
@@ -649,6 +734,10 @@ void drag(float x, float y) {
     redraw();
 }
 void key(WPARAM k) {
+    if (panel == Panel::Picker) {
+        if (k == VK_UP || k == VK_DOWN) { pickerRow = std::clamp(pickerRow + (k == VK_UP ? -1 : 1), 0, (int)TVs.size() - 1); redraw(); }
+        if (k == VK_RETURN) return pickTv(pickerRow);
+    }
     if (panel != Panel::None) { if (k == VK_ESCAPE) showPanel(Panel::None); return; }
     int page = std::max(1, (int)((fileArea.bottom - fileArea.top) / kRowH) - 1);
     if (GetKeyState(VK_CONTROL) < 0) {
@@ -656,10 +745,10 @@ void key(WPARAM k) {
         return;
     }
     switch (k) {
-        case VK_SPACE: engine.playPause(); break;
-        case VK_LEFT: engine.seekBy(-15); break;
-        case VK_RIGHT: engine.seekBy(15); break;
-        case VK_HOME: engine.seekTo(0); break;
+        case VK_SPACE: engine.tv()->playPause(); break;
+        case VK_LEFT: engine.tv()->seekBy(-15); break;
+        case VK_RIGHT: engine.tv()->seekBy(15); break;
+        case VK_HOME: engine.tv()->seekTo(0); break;
         case VK_UP: select(selected - 1); break;
         case VK_DOWN: select(selected + 1); break;
         case VK_PRIOR: select(selected - page); break;
@@ -668,8 +757,9 @@ void key(WPARAM k) {
         case VK_BACK: goUp(); break;
         case VK_TAB: SetFocus(edit); break;
         case VK_F5: openDir(L.path); break;
-        case 'M': engine.setMute(!S.mute); break;
-        case 'N': engine.next(); break;
+        case 'M': engine.tv()->setMute(!S.mute); break;
+        case 'T': openPicker(); break;
+        case 'N': engine.tv()->next(); break;
         case VK_OEM_PLUS: case VK_ADD: if (S.volume >= 0) setVolume(S.volume + 2); break;
         case VK_OEM_MINUS: case VK_SUBTRACT: if (S.volume >= 0) setVolume(S.volume - 2); break;
     }
@@ -778,7 +868,7 @@ LRESULT CALLBACK wndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
         return 0;
     case WM_LBUTTONUP: {
         Hot p = pressed, n = hitTest(x, y);
-        if (dragSeek >= 0) { S.pos = dragSeek; engine.seekTo(dragSeek); }
+        if (dragSeek >= 0) { S.pos = dragSeek; engine.tv()->seekTo(dragSeek); }
         if (dragVolume >= 0) S.volume = dragVolume;
         ReleaseCapture();   // WM_CAPTURECHANGED then clears the drag state
         if (p.id && p.id == n.id && p.index == n.index) click(p);
@@ -791,7 +881,7 @@ LRESULT CALLBACK wndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
         if (n.id == FileRow && n.index < (int)L.rows.size()) {
             // The first click of a pair on a folder has already opened it.
             if (!L.rows[n.index].dir && n.index == selected) activate(n.index);
-        } else if (n.id == QueueRow) engine.playQueued(n.index);
+        } else if (n.id == QueueRow) engine.tv()->playQueued(n.index);
         else return wndProc(h, WM_LBUTTONDOWN, w, l);
         return 0;
     }
@@ -826,11 +916,11 @@ LRESULT CALLBACK wndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
         std::vector<Item> items;
         for (auto& p : f->files) if (f->files.size() == 1 || isUrl(p) || mimeFor(p)) items.push_back(Item::from(p));
         if (items.empty()) showToast(L"No media files there", Tone::Warning);
-        else if (f->queueOnly) { showToast(L"Added to queue"); engine.enqueue(items); }
-        else { S.casting = true; engine.castAll(items); redraw(); }
+        else if (f->queueOnly) { showToast(L"Added to queue"); engine.tv()->enqueue(items); }
+        else { S.casting = true; engine.tv()->castAll(items); redraw(); }
         return 0;
     }
-    case WM_ENGINE: S = engine.snapshot(); redraw(); return 0;
+    case WM_ENGINE: refresh(); redraw(); return 0;
     case WM_TOAST: { std::unique_ptr<std::wstring> s((std::wstring*)l); showToast(*s, (Tone)w); return 0; }
     case WM_LISTING: {
         std::unique_ptr<Listing> n((Listing*)l);
@@ -849,14 +939,22 @@ LRESULT CALLBACK wndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
             if (hover.id == pressed.id) nudgeVolume(pressed.id);   // pauses while the pointer is off the button
             SetTimer(h, kHoldTimer, 90, nullptr);
         }
-        if (w == kBusyTimer) { KillTimer(h, kBusyTimer); S = engine.snapshot(); redraw(); }
+        if (w == kBusyTimer) { KillTimer(h, kBusyTimer); refresh(); redraw(); }
         if (w == kToastTimer) { KillTimer(h, kToastTimer); toast.clear(); redraw(); } return 0;
-    case WM_CLOSE:
-        if (S.online && S.servingFile && (S.playing() || S.paused()) &&
-            MessageBoxW(h, L"The TV is playing a file from this PC. Closing MediaCast will stop it.\n\nYour place will be remembered.", L"Close MediaCast?",
-                        MB_OKCANCEL | MB_ICONQUESTION | MB_DEFBUTTON2) != IDOK) return 0;
+    case WM_CLOSE: {
+        refresh();
+        std::wstring names;
+        int n = 0;
+        for (auto& t : TVs)
+            if (t.online && t.servingFile && (t.state == "PLAYING" || t.state == "PAUSED_PLAYBACK" || t.state == "TRANSITIONING")) { names += (n++ ? L"\n" : L"") + t.name + L": " + t.title; }
+        if (n) {
+            std::wstring q = (n == 1 ? L"This TV is playing a file from this PC. Closing MediaCast will stop it.\n\n" : L"These TVs are playing files from this PC. Closing MediaCast will stop them.\n\n")
+                + names + L"\n\nYour place will be remembered.";
+            if (MessageBoxW(h, q.c_str(), L"Close MediaCast?", MB_OKCANCEL | MB_ICONQUESTION | MB_DEFBUTTON2) != IDOK) return 0;
+        }
         DestroyWindow(h);
         return 0;
+    }
     case WM_DESTROY: {
         WINDOWPLACEMENT p{sizeof p};
         GetWindowPlacement(h, &p);
@@ -923,7 +1021,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
     makeEditFont();
 
     engine.start(exeDir() + L"\\mediacast.ini", box);
-    S = engine.snapshot();
+    refresh();
     showRemaining = engine.showRemaining();
     showNerd = engine.showNerd();
     applyTheme();

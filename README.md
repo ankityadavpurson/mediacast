@@ -11,6 +11,13 @@ It writes two files beside itself: `mediacast.ini` (settings, resume points) and
 Windows asks once to allow network access. Allow it, or the TV cannot fetch files from this PC.
 It asks again if the exe moves.
 
+## Several TVs
+
+Click the TV's name (or press T) to see every TV and pick one. Each keeps its own film, queue, volume and
+"play the next file" switch, and picking another stops nothing. Resume points are shared, so a film can
+continue in another room. A TV that is switched on later appears within a minute, or at once with **Search again**.
+Each phone picks its own TV too. The same film in step on two TVs is not possible over DLNA.
+
 ## Keys
 
 | Key | Does |
@@ -43,8 +50,9 @@ Needs Microsoft C++ Build Tools 2022 (C++ workload). Run `build.cmd`; the result
 ## Code
 
 - `src/dlna` finds the box and sends it commands
-- `src/mediaserver` lets the box, and only the box, read the file being cast
-- `src/engine` is the worker thread: queue, resume, polling
+- `src/mediaserver` lets each TV, and only that TV, read the file sent to it
+- `src/player` controls one TV on its own worker thread: play, queue, resume, polling
+- `src/engine` finds the TVs and holds what they share; `src/store` guards the settings
 - `src/probe` finds a file's length (Windows Media Foundation, then `ffprobe` if present)
 - `src/browser` lists folders in the background; `src/main` is the window
 - `src/qr` draws the QR code
@@ -56,7 +64,8 @@ Needs Microsoft C++ Build Tools 2022 (C++ workload). Run `build.cmd`; the result
     python tests\fake_box.py 9100 10
     build\mediacast-cli --box http://127.0.0.1:9100/d.xml cast <file> <file>
 
-`MediaCast.exe --box <url>` works the same way and can run beside the real app.
+`MediaCast.exe --box <url>` (or several, with commas) works the same way and can run beside the real app.
 With its phone remote on, check the access rules (this ends with sign-in locked for a minute):
 
     python tests\remote_test.py 8180 <pin> <full path of a media file>
+Never point it at port 8180, which the real app uses. `tests\two_tvs_test.py` does the same for two TVs.

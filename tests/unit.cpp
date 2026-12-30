@@ -55,15 +55,24 @@ int main() {
     Settings a, b;
     a.remote = {true, "012345", {std::string(32, 'a'), std::string(32, 'b')}};
     std::wstring hindi = L"X:\\\x092B\x093F\x0932\x094D\x092E = 1.mkv", f = exeDir() + L"\\unit-test.ini";
-    a.lastDir = L"X:\\a=b"; a.autoNext = false; a.theme = "light"; a.lastUrl = "http://x/media?t=1"; a.lastTarget = hindi; a.showRemaining = a.showNerd = true; a.x = -5; a.y = 6; a.w = 700; a.h = 800;
+    a.lastDir = L"X:\\a=b"; a.theme = "light"; a.selected = "uuid:2"; a.tvs = {{"uuid:1", "Jio", "http://1/d.xml", "http://x/media?t=1", hindi, false}, {"uuid:2", "Bed\troom", "http://2/d.xml"}}; a.showRemaining = a.showNerd = true; a.x = -5; a.y = 6; a.w = 700; a.h = 800;
     a.remember(hindi, 600, 6000);
     a.remember(L"short", 30, 6000);
     a.remember(L"done", 5900, 6000);
     CHECK(a.resume.size() == 1 && a.save(f));
     b.load(f);
     DeleteFileW(f.c_str());
-    CHECK(b.lastUrl == a.lastUrl && b.lastTarget == hindi && b.showRemaining && b.showNerd && b.theme == "light" && b.remote.on && b.remote.pin == "012345" && b.remote.sessions == a.remote.sessions);
-    CHECK(b.lastDir == a.lastDir && !b.autoNext && b.x == -5 && b.h == 800 && b.resume.count(hindi) && b.resume[hindi].pos == 600);
+    CHECK(b.selected == "uuid:2" && b.tvs.size() == 2 && b.tv("uuid:1")->lastTarget == hindi && !b.tv("uuid:1")->autoNext && b.tv("uuid:2")->name == "Bed room" && b.tv("uuid:2")->autoNext && !b.tv("x") && b.showRemaining && b.showNerd && b.theme == "light" && b.remote.on && b.remote.pin == "012345" && b.remote.sessions == a.remote.sessions);
+    CHECK(b.lastDir == a.lastDir && b.x == -5 && b.h == 800 && b.resume.count(hindi) && b.resume[hindi].pos == 600);
+    {   // settings written before several TVs were supported
+        FILE* o = _wfopen(f.c_str(), L"wb");
+        fputs("box_location=http://1/d.xml\nbox_name=Jio\nlast_url=u\nlast_target=X:\\a.mp4\nauto_next=0\n", o);
+        fclose(o);
+        Settings old;
+        old.load(f);
+        DeleteFileW(f.c_str());
+        CHECK(old.tvs.size() == 1 && old.tvs[0].location == "http://1/d.xml" && old.tvs[0].lastTarget == L"X:\\a.mp4" && !old.tvs[0].autoNext);
+    }
     puts(bad ? "FAILED" : "all unit checks passed");
     return bad != 0;
 }
