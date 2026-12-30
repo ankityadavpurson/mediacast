@@ -35,6 +35,7 @@ void Settings::load(const std::wstring& file) {
         else if (k == "last_url") old.lastUrl = v;
         else if (k == "last_target") old.lastTarget = toWide(v);
         else if (k == "show_nerd") showNerd = v == "1";
+        else if (k == "tray_hint") trayHint = v == "1";
         else if (k == "show_remaining") showRemaining = v == "1";
         else if (k == "auto_next") old.autoNext = v != "0";
         else if (k == "remote") remote.on = v == "1";
@@ -55,7 +56,7 @@ bool Settings::save(const std::wstring& file) const {
     {
         std::ofstream f(tmp, std::ios::binary | std::ios::trunc);
         f << "last_dir=" << toUtf8(lastDir) << "\nselected_tv=" << selected << "\ntheme=" << theme
-          << "\nshow_remaining=" << showRemaining << "\nshow_nerd=" << showNerd << "\nwindow=" << x << ',' << y << ',' << w << ',' << h << "\n";
+          << "\nshow_remaining=" << showRemaining << "\nshow_nerd=" << showNerd << "\ntray_hint=" << trayHint << "\nwindow=" << x << ',' << y << ',' << w << ',' << h << "\n";
         f << "remote=" << remote.on << "\nremote_pin=" << remote.pin << "\n";
         for (auto& t : tvs) if (!t.id.empty())
             f << "tv=" << field(t.id) << '\t' << field(t.name) << '\t' << field(t.location) << '\t' << field(t.lastUrl) << '\t' << field(toUtf8(t.lastTarget)) << '\t' << t.autoNext << "\n";

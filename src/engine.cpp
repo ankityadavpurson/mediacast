@@ -147,6 +147,8 @@ void Engine::saveSoon() { { std::lock_guard g(m_); wantSave_ = true; } cv_.notif
 // ---- settings of the window ----------------------------------------------------------
 std::wstring Engine::lastDir() { return store_.with([](Settings& s) { return s.lastDir; }); }
 void Engine::setLastDir(const std::wstring& d) { store_.with([&](Settings& s) { s.lastDir = d; }); saveSoon(); }
+bool Engine::trayHint() { return store_.with([](Settings& s) { return s.trayHint; }); }
+void Engine::setTrayHint() { store_.with([](Settings& s) { s.trayHint = true; }); saveSoon(); }
 bool Engine::showNerd() { return store_.with([](Settings& s) { return s.showNerd; }); }
 void Engine::setShowNerd(bool on) { store_.with([&](Settings& s) { s.showNerd = on; }); saveSoon(); }
 bool Engine::showRemaining() { return store_.with([](Settings& s) { return s.showRemaining; }); }

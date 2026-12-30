@@ -2,8 +2,12 @@
 #include "probe.h"
 #include "util.h"
 #include <shlwapi.h>
+#include <utility>
 using namespace std::chrono_literals;
 
+// The Jio box's DLNA side can lose touch with its own player: the film runs on, while Pause is
+// refused, Stop is accepted but does nothing, and a new film is refused after 25 seconds.
+static const char* kHung = "The TV has stopped obeying commands. Press Back on the TV's own remote, then Play here.";
 Item Item::from(const std::wstring& target) {
     Item i;
     i.url = isUrl(target);
@@ -115,8 +119,9 @@ void Player::playPause() {
                 if (!e.upnpCode || (!current_ && !stale_)) throw;
                 if (stale_) { auto now = snapshot(); store_.with([&](Settings& s) { s.remember(stale_->target, now.pos, now.dur); }); }
                 saveProgress();          // stuck: stopping works, and Play continues from the saved place
-                wasPlaying_ = false;
                 playbackCommand("Stop", "");
+                if (ignoredStop()) throw std::runtime_error(kHung);
+                wasPlaying_ = false;
                 say(L"The TV wouldn't pause, so it was stopped. Play continues from here.", Tone::Warning);
             }
             return;
@@ -136,9 +141,10 @@ void Player::stopPlayback() {
     post([this] {
         needBox();
         saveProgress();
-        wasPlaying_ = false;
+        bool stuck = Clock::now() < movingUntil_, was = std::exchange(wasPlaying_, false);
         resumeAt_ = 0;
         playbackCommand("Stop", "");
+        if (stuck && ignoredStop()) { wasPlaying_ = was; throw std::runtime_error(kHung); }
     });
 }
 void Player::seekBy(int d) {
@@ -182,6 +188,14 @@ void Player::setAutoNext(bool on) {
     store_.with([&](Settings& s) { if (auto* t = s.tv(id())) t->autoNext = on; });
     post([this] { save(); });
     changed();
+}
+bool Player::ignoredStop() {
+    auto at = [this] { return parseHms(xmlTag(avt("GetPositionInfo"), "RelTime")); };
+    Sleep(1000);
+    int a = at();
+    if (a <= 0) return false;
+    Sleep(2000);          // positions come in whole seconds
+    return at() > a;
 }
 // ---- worker thread -----------------------------------------------------------
 void Player::run() {
@@ -254,6 +268,7 @@ std::string Player::tvState(const std::string& positionInfo) {
 void Player::playbackCommand(const char* action, const std::string& args, const char* wanted) {
     { std::lock_guard g(m_); snap_.casting = true; }   // the window shows "Loading" if this takes long
     for (int attempt = 1;; attempt++) {
+        auto asked = Clock::now();
         try { avt(action, args); return; }
         catch (const SoapError& e) {
             log(std::string(action) + ": " + e.what() + ", attempt " + std::to_string(attempt));
@@ -266,6 +281,7 @@ void Player::playbackCommand(const char* action, const std::string& args, const 
             if (e.upnpCode && !busy) throw;
             changed();
             if (!*wanted) {
+                if (busy && Clock::now() - asked > 15s) throw std::runtime_error(kHung);   // asking again only waits again
                 if (!busy || attempt == 4) throw;
                 Sleep(1500);
                 continue;

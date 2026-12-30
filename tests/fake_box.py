@@ -2,13 +2,15 @@
 Usage: python fake_box.py [port] [speed] [refusals]
 speed 10 = plays ten times too fast; refusals 2 = refuses each command twice first, like a busy TV
 Environment: SLOW=7 answers Play after 7 s and refuses commands meanwhile, STUCK=1 says STOPPED while playing,
+HUNG=1 plays on whatever it is told, as the Jio box can,
 NAME="Bedroom TV" sets its name, MEMORY=1 starts a film near where it was last, as the Jio box does.
 Logs every command and media request to stdout."""
 import os, re, sys, threading, time, html, http.client, urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 PORT = int(sys.argv[1]) if len(sys.argv) > 1 else 9100
 SPEED = float(sys.argv[2]) if len(sys.argv) > 2 else 1
-SLOW, STUCK, MEMORY = float(os.environ.get("SLOW", 0)), "STUCK" in os.environ, "MEMORY" in os.environ
+HUNG = "HUNG" in os.environ
+SLOW, STUCK, MEMORY = float(os.environ.get("SLOW", 0)), "STUCK" in os.environ or HUNG, "MEMORY" in os.environ
 busy = [0.0]; places = {}
 NAME, HOST = os.environ.get("NAME", "Fake TV"), os.environ.get("HOST", "127.0.0.1")   # HOST=127.0.0.2 gives it its own address
 REFUSE = int(sys.argv[3]) if len(sys.argv) > 3 else 0
@@ -45,6 +47,9 @@ class H(BaseHTTPRequestHandler):
         if time.time() < busy[0] and act in ("Play", "Pause", "Seek", "Stop"):
             log("busy, refused", act); return self.out(500, "<s:Fault><errorCode>501</errorCode><errorDescription>Action Failed</errorDescription></s:Fault>")
         if SLOW and act == "Play": log("Play received"); busy[0] = time.time() + SLOW; time.sleep(SLOW)
+        if HUNG and act == "Stop": log("hung, ignored Stop"); return self.out(200, "<ok/>")
+        if HUNG and act == "SetAVTransportURI" and S["state"] == "PLAYING":
+            time.sleep(16); log("hung, refused a film"); return self.out(500, "<s:Fault><errorCode>501</errorCode></s:Fault>")
         if STUCK and act == "Pause":
             log("stuck, refused Pause"); return self.out(500, "<s:Fault><errorCode>701</errorCode></s:Fault>")
         if REFUSE and act in ("Play", "Pause", "Seek"):

@@ -1,4 +1,5 @@
 // The MediaCast window: drawn with Direct2D, plus one native text box.
+// Also its icon beside the clock, with the mini player that opens from it.
 #include "browser.h"
 #include "qr.h"
 #include "remote.h"
@@ -8,6 +9,7 @@
 #include <dwmapi.h>
 #include <dwrite_1.h>
 #include <shellapi.h>
+#include <shobjidl_core.h>
 #include <windowsx.h>
 #include <wrl/client.h>
 #include <cmath>
@@ -16,11 +18,12 @@
 using Microsoft::WRL::ComPtr;
 
 namespace {
-enum : UINT { WM_ENGINE = WM_APP + 1, WM_TOAST, WM_LISTING, WM_FILES };
+enum : UINT { WM_ENGINE = WM_APP + 1, WM_TOAST, WM_LISTING, WM_FILES, WM_TRAY, WM_SHOWME };
+enum Command { CmdOpen = 101, CmdExit, CmdBack, CmdPlay, CmdForward };   // tray menu and taskbar preview buttons
 enum Id { None, Reconnect, Back, Play, Stop, Forward, Next, SeekBar, TimeBtn, Mute, Volume, VolumeDown, VolumeUp, CastBtn, Up, Refresh,
           FileRow, FileAdd, FileScroll, QueueRow, QueueRemove, QueueClear, AutoNext,
           ThemeBtn, RemoteBtn, PanelBody, PanelClose, RemoteSwitch, RemoteNewPin, CopyUrl, CopyPin,
-          InfoBtn, NerdSwitch, DetailRow, PickerBtn, TvRow, TvForget, TvSearch };
+          InfoBtn, NerdSwitch, DetailRow, PickerBtn, TvRow, TvForget, TvSearch, OpenApp };
 constexpr UINT_PTR kToastTimer = 1, kHoldTimer = 2, kBusyTimer = 3;
 
 // Colours from Xedonium's styles.css (its --color-app-* and --color-status-* tokens).
@@ -30,6 +33,7 @@ constexpr Theme kDark{0x252529, 0x1f1f1f, 0x5e5e5e, 0xffffff, 0xa3a3a3, 0xd8d8d8
 Theme T = kDark;
 bool dark = true;
 constexpr float kTitle = 36;            // our own title bar; everything below it is laid out from 0
+constexpr float kPlayerH = 264, kMiniW = 400;
 // One scale for the whole window, so nothing is sized by eye.
 constexpr float kPad = 20;              // window edge, and inside every card
 constexpr float kGap = 16;              // between cards and between groups
@@ -79,6 +83,22 @@ float thumbH = 0;
 WPARAM capHover = 0, capPressed = 0;   // HTMINBUTTON, HTMAXBUTTON or HTCLOSE
 bool windowActive = true;
 
+// The mini player is a second window drawn by the same code: swapMini() puts its state in
+// place of the main window's, only while it is being painted.
+struct MiniState {
+    ComPtr<ID2D1HwndRenderTarget> rt;
+    ComPtr<ID2D1SolidColorBrush> brush;
+    std::vector<Hot> hots;
+    Hot hover{{}, None, -1}, pressed{{}, None, -1};
+    float scale = 1;
+    D2D1_RECT_F seek{}, vol{};
+} mini;
+HWND miniWnd;
+void swapMini() {
+    std::swap(rt, mini.rt); std::swap(brush, mini.brush); std::swap(hots, mini.hots); std::swap(hover, mini.hover);
+    std::swap(pressed, mini.pressed); std::swap(scale, mini.scale); std::swap(seekRect, mini.seek); std::swap(volRect, mini.vol);
+}
+
 D2D1_RECT_F rc(float x, float y, float w, float h) { return {x, y, x + w, y + h}; }
 bool in(const D2D1_RECT_F& r, float x, float y) { return x >= r.left && x < r.right && y >= r.top && y < r.bottom; }
 
@@ -86,14 +106,14 @@ bool in(const D2D1_RECT_F& r, float x, float y) { return x >= r.left && x < r.ri
 ID2D1Brush* color(UINT c, float a = 1) { brush->SetColor(D2D1::ColorF(c, a)); return brush.Get(); }
 void fill(D2D1_RECT_F r, UINT c, float a = 1) { rt->FillRectangle(r, color(c, a)); }
 void outline(D2D1_RECT_F r, UINT c) { rt->DrawRectangle({r.left + .5f, r.top + .5f, r.right - .5f, r.bottom - .5f}, color(c), 1); }
-enum Style { Left = 0, Center = 1, Right = 2, Bold = 4, Icon = 8, Label = 16 };
+enum Style { Left = 0, Center = 1, Right = 2, Bold = 4, Icon = 8, Label = 16, Wrap = 32 };
 void text(const std::wstring& s, D2D1_RECT_F r, float size, UINT c, int style = Left) {
     if (s.empty() || r.right <= r.left) return;
-    auto& f = formats[(int)(size * 2) * 32 + style];
+    auto& f = formats[(int)(size * 2) * 64 + style];
     if (!f) {
         dw->CreateTextFormat(style & Icon ? iconFont : L"Segoe UI", nullptr, style & Bold ? DWRITE_FONT_WEIGHT_SEMI_BOLD : DWRITE_FONT_WEIGHT_NORMAL,
                              DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, size, L"", &f);
-        f->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+        f->SetWordWrapping(style & Wrap ? DWRITE_WORD_WRAPPING_WRAP : DWRITE_WORD_WRAPPING_NO_WRAP);
         f->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
         f->SetTextAlignment(style & Center ? DWRITE_TEXT_ALIGNMENT_CENTER : style & Right ? DWRITE_TEXT_ALIGNMENT_TRAILING : DWRITE_TEXT_ALIGNMENT_LEADING);
         if (!(style & Icon)) {
@@ -111,7 +131,7 @@ void label(std::wstring s, D2D1_RECT_F r, float size, UINT c, int style = Left) 
     text(L" ", r, size, c, style | Bold);       // makes the format if it is new
     ComPtr<IDWriteTextLayout> l;
     ComPtr<IDWriteTextLayout1> l1;
-    dw->CreateTextLayout(s.c_str(), (UINT32)s.size(), formats[(int)(size * 2) * 32 + (style | Bold)].Get(), r.right - r.left, r.bottom - r.top, &l);
+    dw->CreateTextLayout(s.c_str(), (UINT32)s.size(), formats[(int)(size * 2) * 64 + (style | Bold)].Get(), r.right - r.left, r.bottom - r.top, &l);
     if (!l) return;
     if (SUCCEEDED(l.As(&l1))) l1->SetCharacterSpacing(0, size * .1f, 0, {0, (UINT32)s.size()});
     rt->DrawTextLayout({r.left + (style & Center ? size * .05f : 0), r.top}, l.Get(), color(c), D2D1_DRAW_TEXT_OPTIONS_CLIP);
@@ -120,7 +140,7 @@ float textWidth(const std::wstring& s, float size, int style) {
     text(L" ", {0, 0, 1, 1}, size, 0, style);   // makes the format if it is new
     ComPtr<IDWriteTextLayout> l;
     DWRITE_TEXT_METRICS m{};
-    dw->CreateTextLayout(s.c_str(), (UINT32)s.size(), formats[(int)(size * 2) * 32 + style].Get(), 9999, 99, &l);
+    dw->CreateTextLayout(s.c_str(), (UINT32)s.size(), formats[(int)(size * 2) * 64 + style].Get(), 9999, 99, &l);
     if (l) l->GetMetrics(&m);
     return std::ceil(m.widthIncludingTrailingWhitespace);
 }
@@ -153,7 +173,7 @@ Layout layout() {
     GetClientRect(hwnd, &c);
     float W = c.right / scale, H = c.bottom / scale - kTitle, top = kBarH + kPad, w = std::round((W - 2 * kPad - kGap) / 2);
     Layout l;
-    l.player = rc(kPad, top, w, kHead + 160 + kCtl + 16);
+    l.player = rc(kPad, top, w, kPlayerH);
     float q = l.player.bottom + kGap;
     l.queue = rc(kPad, q, w, H - kPad - q);
     l.cast = {kPad + w + kGap, top, W - kPad, H - kPad};
@@ -168,10 +188,10 @@ void placeEdit() {
 
 // The layout follows Xedonium's Card: square, 1px border, header row with a spaced uppercase title.
 void line(float x0, float x1, float y) { fill({x0, y, x1, y + 1}, T.line); }
-void card(D2D1_RECT_F r, const wchar_t* title) {
+void card(D2D1_RECT_F r, const std::wstring& title, float titleW = 260) {
     fill(r, T.card);
     outline(r, T.line);
-    label(title, rc(r.left + kPad, r.top, 260, kHead), 13, T.text);
+    label(title, rc(r.left + kPad, r.top, titleW, kHead), 13, T.text);
     line(r.left, r.right, r.top + kHead);
 }
 float badge(float right, float cy, const std::wstring& s, UINT bg, UINT fg) {   // returns its left edge
@@ -264,15 +284,21 @@ void paintBar(float W) {
     button(theme, ThemeBtn, dark ? L"\xE708" : L"\xE706", 16, Icon);
 }
 
-void paintPlayer(D2D1_RECT_F r) {
-    card(r, L"Now playing");
+void paintPlayer(D2D1_RECT_F r, bool compact = false) {   // compact = the mini player, headed by the TV's name
+    float badgeRight = r.right - kPad;
+    if (compact) {
+        auto open = rc(r.right - kIconInset - kIcon, r.top + 8, kIcon, kIcon);
+        card(r, S.device, 220);
+        smallIcon(open, OpenApp, 0, L"\xE8A7");
+        badgeRight = open.left - 4;
+    } else card(r, L"Now playing");
     float x = r.left + kPad, w = r.right - r.left - 2 * kPad;
     bool active = S.online && !S.title.empty();
-    stateBadge(r.right - kPad, r.top + kHead / 2, S.online, S.searching, S.casting, S.state);
+    stateBadge(badgeRight, r.top + kHead / 2, S.online, S.searching, S.casting, S.state);
 
     float y = r.top + kHead;
     text(active ? S.title : L"Nothing playing", rc(x, y + 14, w, 26), 16, T.text, Bold);
-    std::wstring note = TVs.size() > 1 ? L"On " + S.device : L"";
+    std::wstring note = TVs.size() > 1 && !compact ? L"On " + S.device : L"";
     if (active && !S.ours && (S.playing() || S.paused())) note += note.empty() ? L"Sent from another app" : L", sent from another app";
     if (active) text(note, rc(x + 80, y + 70, w - 160, 18), 12, T.muted, Center);
 
@@ -525,17 +551,43 @@ void paintRemotePanel(float W, float H) {
     text(L"Signs out every phone", rc(tx + 112 + kGap, y + 205, tw - 112 - kGap, kCtl), 13, T.muted);
 }
 
+void makeTarget(HWND h) {
+    if (rt) return;
+    RECT c;
+    GetClientRect(h, &c);
+    float dpi = 96 * scale;
+    d2d->CreateHwndRenderTarget(D2D1::RenderTargetProperties(D2D1_RENDER_TARGET_TYPE_DEFAULT, D2D1::PixelFormat(), dpi, dpi),
+                                D2D1::HwndRenderTargetProperties(h, D2D1::SizeU(c.right, c.bottom)), &rt);
+    if (rt) rt->CreateSolidColorBrush(D2D1::ColorF(0), &brush);
+}
+void endDraw(HWND h) {
+    if (rt->EndDraw() == D2DERR_RECREATE_TARGET) { brush.Reset(); rt.Reset(); InvalidateRect(h, nullptr, FALSE); }
+}
+void paintToast(D2D1_RECT_F t, float size = 13, int style = Center | Bold) {
+    bool err = toastTone == Tone::Error, warn = toastTone == Tone::Warning;
+    fill(t, err ? T.dangerSolid : warn ? T.warnSolid : T.strong);
+    text(toast, {t.left + 12, t.top, t.right - 12, t.bottom}, size, err ? 0xffffff : warn ? 0x000000 : T.bg, style);
+}
+void paintMini() {
+    PAINTSTRUCT ps;
+    BeginPaint(miniWnd, &ps);
+    swapMini();
+    makeTarget(miniWnd);
+    if (rt && brush) {
+        rt->BeginDraw();
+        hots.clear();
+        auto size = rt->GetSize();
+        paintPlayer({0, 0, size.width, size.height}, true);
+        if (!toast.empty()) paintToast(rc(0, 0, size.width, kHead), 12, Center | Bold | Wrap);
+        endDraw(miniWnd);
+    }
+    swapMini();
+    EndPaint(miniWnd, &ps);
+}
 void paint() {
     PAINTSTRUCT ps;
     BeginPaint(hwnd, &ps);
-    if (!rt) {
-        RECT c;
-        GetClientRect(hwnd, &c);
-        float dpi = 96 * scale;
-        d2d->CreateHwndRenderTarget(D2D1::RenderTargetProperties(D2D1_RENDER_TARGET_TYPE_DEFAULT, D2D1::PixelFormat(), dpi, dpi),
-                                    D2D1::HwndRenderTargetProperties(hwnd, D2D1::SizeU(c.right, c.bottom)), &rt);
-        if (rt) rt->CreateSolidColorBrush(D2D1::ColorF(0), &brush);
-    }
+    makeTarget(hwnd);
     if (rt && brush) {
         rt->BeginDraw();
         rt->Clear(D2D1::ColorF(T.bg));
@@ -553,27 +605,28 @@ void paint() {
         if (panel == Panel::Picker) paintPicker(W, H);
         if (!toast.empty()) {
             float w = std::min(W - 40, 40 + toast.size() * 7.4f);
-            auto t = rc(std::round((W - w) / 2), H - kPad - kCtl, w, kCtl);
-            bool err = toastTone == Tone::Error, warn = toastTone == Tone::Warning;
-            fill(t, err ? T.dangerSolid : warn ? T.warnSolid : T.strong);
-            text(toast, {t.left + 12, t.top, t.right - 12, t.bottom}, 13, err ? 0xffffff : warn ? 0x000000 : T.bg, Center | Bold);
+            paintToast(rc(std::round((W - w) / 2), H - kPad - kCtl, w, kCtl));
         }
         rt->SetTransform(D2D1::Matrix3x2F::Identity());
-        if (rt->EndDraw() == D2DERR_RECREATE_TARGET) { brush.Reset(); rt.Reset(); InvalidateRect(hwnd, nullptr, FALSE); }
+        endDraw(hwnd);
     }
     EndPaint(hwnd, &ps);
 }
-void redraw() { InvalidateRect(hwnd, nullptr, FALSE); }
+void redraw() { InvalidateRect(hwnd, nullptr, FALSE); if (miniWnd) InvalidateRect(miniWnd, nullptr, FALSE); }
+void updateTray();
+void updateThumbs();
 void refresh() {
     S = engine.tv()->snapshot();
     TVs = engine.tvs();
     pickerRow = std::clamp(pickerRow, 0, std::max(0, (int)TVs.size() - 1));
+    updateTray();
+    updateThumbs();
 }
 
 // ---- theme -------------------------------------------------------------------
-bool windowsIsDark() {
+bool windowsIsDark(const wchar_t* part = L"AppsUseLightTheme") {   // or SystemUsesLightTheme, for the taskbar
     DWORD light = 1, n = sizeof light;
-    RegGetValueW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize", L"AppsUseLightTheme", RRF_RT_REG_DWORD, nullptr, &light, &n);
+    RegGetValueW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize", part, RRF_RT_REG_DWORD, nullptr, &light, &n);
     return !light;
 }
 COLORREF gdi(UINT c) { return RGB(c >> 16, c >> 8 & 255, c & 255); }
@@ -592,11 +645,111 @@ void applyTheme() {   // the user's choice, else whatever Windows uses
     redraw();
 }
 
+// ---- the icon beside the clock, and buttons in the taskbar preview ------------
+bool trayOk = false;
+std::wstring trayTip;
+NOTIFYICONDATAW trayData(UINT flags) {
+    NOTIFYICONDATAW n{sizeof n};
+    n.hWnd = miniWnd;
+    n.uID = 1;
+    n.uFlags = flags;
+    n.uCallbackMessage = WM_TRAY;
+    n.uVersion = NOTIFYICON_VERSION_4;
+    return n;
+}
+void updateTray() {
+    std::wstring name = testBox ? L"MediaCast (test)" : L"MediaCast", t = name;
+    if (S.online && !S.title.empty() && (S.playing() || S.paused()))
+        t = name + (S.paused() ? L" - paused on " : L" - playing on ") + S.device.substr(0, 40) + L"\n" + S.title;
+    if (!trayOk || t == trayTip) return;
+    trayTip = t;
+    auto n = trayData(NIF_TIP | NIF_SHOWTIP);
+    wcsncpy_s(n.szTip, t.c_str(), _TRUNCATE);
+    Shell_NotifyIconW(NIM_MODIFY, &n);
+}
+void addTray() {
+    auto n = trayData(NIF_ICON | NIF_MESSAGE | NIF_TIP | NIF_SHOWTIP);
+    LoadIconMetric(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(1), LIM_SMALL, &n.hIcon);
+    wcscpy_s(n.szTip, L"MediaCast");
+    trayOk = Shell_NotifyIconW(NIM_ADD, &n) && Shell_NotifyIconW(NIM_SETVERSION, &n);
+    if (n.hIcon) DestroyIcon(n.hIcon);
+    trayTip.clear();
+    updateTray();
+}
+void trayNotice(const wchar_t* title, const std::wstring& s, DWORD kind) {
+    auto n = trayData(NIF_INFO);
+    wcscpy_s(n.szInfoTitle, title);
+    wcsncpy_s(n.szInfo, s.c_str(), _TRUNCATE);
+    n.dwInfoFlags = kind | NIIF_NOSOUND | NIIF_RESPECT_QUIET_TIME;
+    Shell_NotifyIconW(NIM_MODIFY, &n);
+}
+
+ComPtr<ITaskbarList3> taskbar;
+HICON thumbIcons[4]{};                // back, play, pause, forward
+int thumbState = -1;
+HICON glyphIcon(wchar_t glyph, UINT rgb) {   // GDI draws no transparency, so draw white on black and use that as the alpha
+    int n = GetSystemMetricsForDpi(SM_CXSMICON, GetDpiForWindow(hwnd));
+    BITMAPINFO bi{{sizeof(BITMAPINFOHEADER), n, -n, 1, 32, BI_RGB}};
+    UINT* px = nullptr;
+    HDC dc = CreateCompatibleDC(nullptr);
+    HBITMAP bmp = CreateDIBSection(dc, &bi, DIB_RGB_COLORS, (void**)&px, nullptr, 0), mask = CreateBitmap(n, n, 1, 1, nullptr);
+    HICON icon = nullptr;
+    if (bmp && mask) {
+        HFONT font = CreateFontW(-n, 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET, 0, 0, ANTIALIASED_QUALITY, 0, iconFont);
+        auto oldBmp = SelectObject(dc, bmp), oldFont = SelectObject(dc, font);
+        RECT r{0, 0, n, n};
+        SetBkMode(dc, TRANSPARENT);
+        SetTextColor(dc, RGB(255, 255, 255));
+        DrawTextW(dc, &glyph, 1, &r, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOCLIP);
+        GdiFlush();
+        for (int i = 0; i < n * n; i++) px[i] = (px[i] & 255) << 24 | rgb;
+        SelectObject(dc, oldBmp);
+        SelectObject(dc, oldFont);
+        DeleteObject(font);
+        ICONINFO ii{TRUE, 0, 0, mask, bmp};
+        icon = CreateIconIndirect(&ii);
+    }
+    if (bmp) DeleteObject(bmp);
+    if (mask) DeleteObject(mask);
+    DeleteDC(dc);
+    return icon;
+}
+void setThumbs(bool add) {
+    THUMBBUTTON b[3]{};
+    const std::pair<Command, const wchar_t*> what[] = {{CmdBack, L"Back 15 seconds"}, {CmdPlay, S.playing() ? L"Pause" : L"Play"}, {CmdForward, L"Forward 15 seconds"}};
+    HICON icons[] = {thumbIcons[0], thumbIcons[S.playing() ? 2 : 1], thumbIcons[3]};
+    for (int i = 0; i < 3; i++) {
+        b[i].dwMask = THB_ICON | THB_TOOLTIP | THB_FLAGS;
+        b[i].iId = what[i].first;
+        b[i].hIcon = icons[i];
+        wcscpy_s(b[i].szTip, what[i].second);
+        b[i].dwFlags = S.online ? THBF_ENABLED : THBF_DISABLED;
+    }
+    if (add) taskbar->ThumbBarAddButtons(hwnd, 3, b); else taskbar->ThumbBarUpdateButtons(hwnd, 3, b);
+    thumbState = S.online * 2 + S.playing();
+}
+void updateThumbs() { if (taskbar && thumbState != S.online * 2 + S.playing()) setThumbs(false); }
+void makeThumbIcons() {
+    const wchar_t glyphs[] = {0xEB9E, 0xE768, 0xE769, 0xEB9D};
+    UINT c = windowsIsDark(L"SystemUsesLightTheme") ? 0xffffff : 0x151515;
+    HICON old[4];
+    for (int i = 0; i < 4; i++) { old[i] = thumbIcons[i]; thumbIcons[i] = glyphIcon(glyphs[i], c); }
+    if (taskbar) setThumbs(false);
+    for (HICON o : old) if (o) DestroyIcon(o);
+}
+void addThumbs() {   // each time Windows gives the window a taskbar button
+    if (!taskbar && (FAILED(CoCreateInstance(CLSID_TaskbarList, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&taskbar))) || FAILED(taskbar->HrInit()))) { taskbar.Reset(); return; }
+    if (!thumbIcons[0]) makeThumbIcons();
+    setThumbs(true);
+}
+
 // ---- actions -----------------------------------------------------------------
 void showToast(const std::wstring& s, Tone t = Tone::Info) {   // problems stay up longer
     toast = s;
     toastTone = t;
     SetTimer(hwnd, kToastTimer, t == Tone::Info ? 3500 : 6000, nullptr);
+    if (t != Tone::Info && trayOk && (!IsWindowVisible(hwnd) || IsIconic(hwnd)) && !IsWindowVisible(miniWnd))   // nowhere else to see it
+        trayNotice(L"MediaCast", s, t == Tone::Error ? NIIF_ERROR : NIIF_WARNING);
     redraw();
 }
 void openDir(const std::wstring& p) { loading = true; browser.open(p); redraw(); }
@@ -621,8 +774,8 @@ void select(int i) {
     fileScroll = std::clamp(fileScroll, y + kRowH - h, y);
     redraw();
 }
-int seekAt(float x) { return (int)(std::clamp((x - seekRect.left - 7) / (seekRect.right - seekRect.left - 14), 0.f, 1.f) * S.dur); }
-int volumeAt(float x) { return (int)(std::clamp((x - volRect.left - 7) / (volRect.right - volRect.left - 14), 0.f, 1.f) * 100 + .5f); }
+int seekAt(float x, const D2D1_RECT_F& r = seekRect) { return (int)(std::clamp((x - r.left - 7) / (r.right - r.left - 14), 0.f, 1.f) * S.dur); }
+int volumeAt(float x, const D2D1_RECT_F& r = volRect) { return (int)(std::clamp((x - r.left - 7) / (r.right - r.left - 14), 0.f, 1.f) * 100 + .5f); }
 void setVolume(int v) { S.volume = std::clamp(v, 0, 100); engine.tv()->setVolume(S.volume); redraw(); }
 
 void copyText(const std::string& utf8, bool secret, const wchar_t* done) {
@@ -682,13 +835,76 @@ void toggleRemote() {
     redraw();
 }
 
+void hideMini() {
+    if (GetCapture() == miniWnd) ReleaseCapture();
+    ShowWindow(miniWnd, SW_HIDE);
+}
+void showMain() {
+    ShowWindow(hwnd, IsIconic(hwnd) ? SW_RESTORE : SW_SHOW);
+    SetForegroundWindow(GetLastActivePopup(hwnd));   // the "Close MediaCast?" question, if it is open
+    hideMini();
+}
+void showMini() {   // beside its icon, on that screen
+    NOTIFYICONIDENTIFIER id{sizeof id, miniWnd, 1, {}};
+    RECT at;
+    if (FAILED(Shell_NotifyIconGetRect(&id, &at))) { POINT p; GetCursorPos(&p); at = {p.x, p.y, p.x, p.y}; }
+    MONITORINFO mi{sizeof mi};
+    GetMonitorInfoW(MonitorFromRect(&at, MONITOR_DEFAULTTONEAREST), &mi);
+    auto& a = mi.rcWork;
+    SetWindowPos(miniWnd, HWND_TOPMOST, a.left, a.top, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE);   // so it takes that screen's scale
+    mini.scale = GetDpiForWindow(miniWnd) / 96.f;
+    int w = (int)std::round(kMiniW * mini.scale), h = (int)std::round(kPlayerH * mini.scale), gap = (int)(12 * mini.scale);
+    int x = std::clamp((int)(at.left + at.right - w) / 2, (int)a.left + gap, std::max((int)a.left + gap, (int)a.right - w - gap));
+    int y = at.top > (a.top + a.bottom) / 2 ? at.top - h - gap : at.bottom + gap;
+    y = std::clamp(y, (int)a.top + gap, std::max((int)a.top + gap, (int)a.bottom - h - gap));
+    mini.brush.Reset();
+    mini.rt.Reset();
+    mini.hover = {{}, None, -1};
+    refresh();
+    SetWindowPos(miniWnd, HWND_TOPMOST, x, y, w, h, SWP_SHOWWINDOW);
+    SetForegroundWindow(miniWnd);
+}
+void quitApp() {
+    static bool asking = false;
+    if (asking) return showMain();
+    refresh();
+    std::wstring names;
+    int n = 0;
+    for (auto& t : TVs)
+        if (t.online && t.servingFile && (t.state == "PLAYING" || t.state == "PAUSED_PLAYBACK" || t.state == "TRANSITIONING")) { names += (n++ ? L"\n" : L"") + t.name + L": " + t.title; }
+    if (n) {
+        std::wstring q = (n == 1 ? L"This TV is playing a file from this PC. Closing MediaCast will stop it.\n\n" : L"These TVs are playing files from this PC. Closing MediaCast will stop them.\n\n")
+            + names + L"\n\nYour place will be remembered.";
+        asking = true;
+        int answer = MessageBoxW(hwnd, q.c_str(), L"Close MediaCast?", MB_OKCANCEL | MB_ICONQUESTION | MB_DEFBUTTON2 | MB_SETFOREGROUND);
+        asking = false;
+        if (answer != IDOK) return;
+    }
+    DestroyWindow(hwnd);
+}
+void hideToTray() {
+    auto n = trayData(0);
+    trayOk = trayOk && Shell_NotifyIconW(NIM_MODIFY, &n);
+    if (!trayOk) return quitApp();   // without the icon there would be no way back
+    ShowWindow(hwnd, SW_HIDE);
+    if (engine.trayHint()) return;
+    engine.setTrayHint();
+    trayNotice(L"MediaCast is still running", L"Click its icon beside the clock to control the TV. Right-click it to exit.", NIIF_INFO);
+}
+
 void nudgeVolume(Id id) { if (S.volume >= 0) setVolume(S.volume + (id == VolumeUp ? 2 : -2)); }
 
-Hot hitTest(float x, float y) {
-    for (auto i = hots.rbegin(); i != hots.rend(); ++i) if (in(i->r, x, y)) return *i;
+// A slow TV can take half a minute, and commands wait their turn: say so, or the click seems lost.
+void sayIfWaiting() {
+    if (engine.tv()->snapshot().casting) showToast(L"Waiting for the TV to answer. Your click is next.");
+}
+
+Hot hitTest(float x, float y, const std::vector<Hot>& from = hots) {
+    for (auto i = from.rbegin(); i != from.rend(); ++i) if (in(i->r, x, y)) return *i;
     return {{}, None, -1};
 }
 void click(const Hot& h) {
+    if (h.id == Back || h.id == Forward || h.id == Play || h.id == Stop || h.id == Next) sayIfWaiting();
     SetTimer(hwnd, kBusyTimer, 800, nullptr);   // look again, in case the TV is slow to answer
     switch (h.id) {
         case ThemeBtn: engine.setTheme(dark ? "light" : "dark"); applyTheme(); break;
@@ -721,17 +937,32 @@ void click(const Hot& h) {
         case QueueRemove: engine.tv()->removeQueued(h.index); break;
         case QueueClear: engine.tv()->clearQueue(); break;
         case AutoNext: engine.tv()->setAutoNext(!S.autoNext); break;
+        case OpenApp: showMain(); break;
         default: break;
     }
 }
+void dragVolumeTo(int v) { if (v != dragVolume) { dragVolume = v; engine.tv()->setVolume(v); } }
 void drag(float x, float y) {
     if (pressed.id == SeekBar) dragSeek = seekAt(x);
-    else if (pressed.id == Volume) { int v = volumeAt(x); if (v != dragVolume) { dragVolume = v; engine.tv()->setVolume(v); } }
+    else if (pressed.id == Volume) dragVolumeTo(volumeAt(x));
     else if (pressed.id == FileScroll) {
         float h = scrollTrack.bottom - scrollTrack.top, total = L.rows.size() * kRowH;
         fileScroll = (y - dragOffset - scrollTrack.top) / (h - thumbH) * (total - h);
     } else return;
     redraw();
+}
+bool playKey(WPARAM k) {   // the keys that work in the mini player too
+    switch (k) {
+        case VK_SPACE: engine.tv()->playPause(); return true;
+        case VK_LEFT: engine.tv()->seekBy(-15); return true;
+        case VK_RIGHT: engine.tv()->seekBy(15); return true;
+        case VK_HOME: engine.tv()->seekTo(0); return true;
+        case 'M': engine.tv()->setMute(!S.mute); return true;
+        case 'N': engine.tv()->next(); return true;
+        case VK_OEM_PLUS: case VK_ADD: nudgeVolume(VolumeUp); return true;
+        case VK_OEM_MINUS: case VK_SUBTRACT: nudgeVolume(VolumeDown); return true;
+    }
+    return false;
 }
 void key(WPARAM k) {
     if (panel == Panel::Picker) {
@@ -744,11 +975,8 @@ void key(WPARAM k) {
         if (k == 'V') { SetFocus(edit); SendMessageW(edit, EM_SETSEL, 0, -1); SendMessageW(edit, WM_PASTE, 0, 0); }
         return;
     }
+    if (playKey(k)) return;
     switch (k) {
-        case VK_SPACE: engine.tv()->playPause(); break;
-        case VK_LEFT: engine.tv()->seekBy(-15); break;
-        case VK_RIGHT: engine.tv()->seekBy(15); break;
-        case VK_HOME: engine.tv()->seekTo(0); break;
         case VK_UP: select(selected - 1); break;
         case VK_DOWN: select(selected + 1); break;
         case VK_PRIOR: select(selected - page); break;
@@ -757,11 +985,7 @@ void key(WPARAM k) {
         case VK_BACK: goUp(); break;
         case VK_TAB: SetFocus(edit); break;
         case VK_F5: openDir(L.path); break;
-        case 'M': engine.tv()->setMute(!S.mute); break;
         case 'T': openPicker(); break;
-        case 'N': engine.tv()->next(); break;
-        case VK_OEM_PLUS: case VK_ADD: if (S.volume >= 0) setVolume(S.volume + 2); break;
-        case VK_OEM_MINUS: case VK_SUBTRACT: if (S.volume >= 0) setVolume(S.volume - 2); break;
     }
 }
 void makeEditFont() {
@@ -777,7 +1001,86 @@ LRESULT CALLBACK editProc(HWND h, UINT m, WPARAM w, LPARAM l, UINT_PTR, DWORD_PT
     return DefSubclassProc(h, m, w, l);
 }
 
+// The mini player, which also owns the icon beside the clock.
+LRESULT CALLBACK miniProc(HWND h, UINT m, WPARAM w, LPARAM l) {
+    static const UINT taskbarCreated = RegisterWindowMessageW(L"TaskbarCreated");
+    static ULONGLONG hiddenAt = 0;
+    static bool wasOpen = false;
+    float x = GET_X_LPARAM(l) / mini.scale, y = GET_Y_LPARAM(l) / mini.scale;
+    if (m == taskbarCreated) {   // Explorer restarted, and forgot the icon
+        addTray();
+        if (!trayOk && !IsWindowVisible(hwnd)) showMain();
+        return 0;
+    }
+    switch (m) {
+    case WM_PAINT: paintMini(); return 0;
+    case WM_ERASEBKGND: return 1;
+    case WM_DPICHANGED: return 0;   // showMini() sets the size
+    case WM_ACTIVATE:
+        if (LOWORD(w) == WA_INACTIVE && IsWindowVisible(h)) { hiddenAt = GetTickCount64(); hideMini(); }
+        break;   // Windows then gives it the keyboard
+    case WM_TRAY:
+        switch (LOWORD(l)) {
+        // Pressing the icon has already taken the focus, and so closed the player: then don't open it again.
+        case WM_LBUTTONDOWN: wasOpen = IsWindowVisible(h) || GetTickCount64() - hiddenAt < 300; break;
+        case NIN_SELECT: if (wasOpen) hideMini(); else showMini(); wasOpen = false; break;
+        case NIN_KEYSELECT: showMini(); break;
+        case NIN_BALLOONUSERCLICK: showMain(); break;
+        case WM_CONTEXTMENU: {
+            HMENU menu = CreatePopupMenu();
+            AppendMenuW(menu, MF_STRING, CmdOpen, L"Open MediaCast");
+            AppendMenuW(menu, MF_STRING, CmdExit, L"Exit");
+            SetMenuDefaultItem(menu, CmdOpen, FALSE);
+            SetForegroundWindow(h);   // or the menu would not close on a click elsewhere
+            int c = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, GET_X_LPARAM(w), GET_Y_LPARAM(w), 0, h, nullptr);
+            DestroyMenu(menu);
+            PostMessageW(h, WM_NULL, 0, 0);
+            if (c) PostMessageW(hwnd, WM_COMMAND, c, 0);
+        }
+        }
+        return 0;
+    case WM_MOUSEMOVE: {
+        if (mini.pressed.id == SeekBar) { dragSeek = seekAt(x, mini.seek); redraw(); }
+        if (mini.pressed.id == Volume) { dragVolumeTo(volumeAt(x, mini.vol)); redraw(); }
+        Hot n = hitTest(x, y, mini.hots);
+        if (n.id != mini.hover.id) { mini.hover = n; redraw(); }
+        TRACKMOUSEEVENT t{sizeof t, TME_LEAVE, h, 0};
+        TrackMouseEvent(&t);
+        return 0;
+    }
+    case WM_MOUSELEAVE: mini.hover = {{}, None, -1}; redraw(); return 0;
+    case WM_LBUTTONDOWN:
+        mini.pressed = mini.hover = hitTest(x, y, mini.hots);
+        if (mini.pressed.id) SetCapture(h);
+        if (mini.pressed.id == SeekBar) dragSeek = seekAt(x, mini.seek);
+        if (mini.pressed.id == Volume) dragVolumeTo(volumeAt(x, mini.vol));
+        if (mini.pressed.id == VolumeUp || mini.pressed.id == VolumeDown) { nudgeVolume(mini.pressed.id); SetTimer(h, kHoldTimer, 400, nullptr); }
+        redraw();
+        return 0;
+    case WM_LBUTTONUP: {
+        Hot p = mini.pressed, n = hitTest(x, y, mini.hots);
+        if (dragSeek >= 0) { sayIfWaiting(); S.pos = dragSeek; engine.tv()->seekTo(dragSeek); }
+        if (dragVolume >= 0) S.volume = dragVolume;
+        ReleaseCapture();
+        if (p.id && p.id == n.id) click(p);
+        redraw();
+        return 0;
+    }
+    case WM_CAPTURECHANGED: KillTimer(h, kHoldTimer); mini.pressed = {{}, None, -1}; dragSeek = dragVolume = -1; redraw(); return 0;
+    case WM_TIMER:
+        if (mini.hover.id == mini.pressed.id) nudgeVolume(mini.pressed.id);
+        SetTimer(h, kHoldTimer, 90, nullptr);
+        return 0;
+    case WM_MOUSEWHEEL: if (S.volume >= 0) setVolume(S.volume + GET_WHEEL_DELTA_WPARAM(w) / 60); return 0;
+    case WM_KEYDOWN: if (w == VK_ESCAPE) hideMini(); else playKey(w); return 0;
+    case WM_CLOSE: hideMini(); return 0;
+    }
+    return DefWindowProcW(h, m, w, l);
+}
+
 LRESULT CALLBACK wndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
+    static const UINT taskbarButtonCreated = RegisterWindowMessageW(L"TaskbarButtonCreated");
+    if (m == taskbarButtonCreated) { addThumbs(); return 0; }
     float x = GET_X_LPARAM(l) / scale, y = GET_Y_LPARAM(l) / scale - kTitle;
     switch (m) {
     case WM_PAINT: paint(); return 0;
@@ -833,7 +1136,7 @@ LRESULT CALLBACK wndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
         placeEdit();
         return 0;
     }
-    case WM_SETTINGCHANGE: if (l && !wcscmp((wchar_t*)l, L"ImmersiveColorSet")) applyTheme(); return 0;
+    case WM_SETTINGCHANGE: if (l && !wcscmp((wchar_t*)l, L"ImmersiveColorSet")) { applyTheme(); if (taskbar) makeThumbIcons(); } return 0;
     case WM_GETMINMAXINFO:
         ((MINMAXINFO*)l)->ptMinTrackSize = {(LONG)(780 * scale), (LONG)(640 * scale)};
         return 0;
@@ -868,7 +1171,7 @@ LRESULT CALLBACK wndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
         return 0;
     case WM_LBUTTONUP: {
         Hot p = pressed, n = hitTest(x, y);
-        if (dragSeek >= 0) { S.pos = dragSeek; engine.tv()->seekTo(dragSeek); }
+        if (dragSeek >= 0) { sayIfWaiting(); S.pos = dragSeek; engine.tv()->seekTo(dragSeek); }
         if (dragVolume >= 0) S.volume = dragVolume;
         ReleaseCapture();   // WM_CAPTURECHANGED then clears the drag state
         if (p.id && p.id == n.id && p.index == n.index) click(p);
@@ -941,21 +1244,22 @@ LRESULT CALLBACK wndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
         }
         if (w == kBusyTimer) { KillTimer(h, kBusyTimer); refresh(); redraw(); }
         if (w == kToastTimer) { KillTimer(h, kToastTimer); toast.clear(); redraw(); } return 0;
-    case WM_CLOSE: {
-        refresh();
-        std::wstring names;
-        int n = 0;
-        for (auto& t : TVs)
-            if (t.online && t.servingFile && (t.state == "PLAYING" || t.state == "PAUSED_PLAYBACK" || t.state == "TRANSITIONING")) { names += (n++ ? L"\n" : L"") + t.name + L": " + t.title; }
-        if (n) {
-            std::wstring q = (n == 1 ? L"This TV is playing a file from this PC. Closing MediaCast will stop it.\n\n" : L"These TVs are playing files from this PC. Closing MediaCast will stop them.\n\n")
-                + names + L"\n\nYour place will be remembered.";
-            if (MessageBoxW(h, q.c_str(), L"Close MediaCast?", MB_OKCANCEL | MB_ICONQUESTION | MB_DEFBUTTON2) != IDOK) return 0;
+    case WM_CLOSE: hideToTray(); return 0;   // Exit in the tray menu quits
+    case WM_COMMAND:
+        if (l) break;   // from the text box
+        switch (LOWORD(w)) {
+            case CmdOpen: showMain(); break;
+            case CmdExit: quitApp(); break;
+            case CmdBack: sayIfWaiting(); engine.tv()->seekBy(-15); break;
+            case CmdPlay: sayIfWaiting(); engine.tv()->playPause(); break;
+            case CmdForward: sayIfWaiting(); engine.tv()->seekBy(15); break;
         }
-        DestroyWindow(h);
         return 0;
-    }
+    case WM_SHOWME: showMain(); return 0;
     case WM_DESTROY: {
+        auto n = trayData(0);
+        Shell_NotifyIconW(NIM_DELETE, &n);
+        trayOk = false;
         WINDOWPLACEMENT p{sizeof p};
         GetWindowPlacement(h, &p);
         auto& r = p.rcNormalPosition;
@@ -979,7 +1283,12 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
     testBox = !box.empty();   // may run beside the real app, and stays off the network
     CreateMutexW(nullptr, FALSE, L"MediaCastNative");
     if (!testBox && GetLastError() == ERROR_ALREADY_EXISTS) {   // launched twice: show the open window
-        if (HWND w = FindWindowW(L"MediaCastWindow", L"MediaCast")) { if (IsIconic(w)) ShowWindow(w, SW_RESTORE); SetForegroundWindow(w); }
+        if (HWND w = FindWindowW(L"MediaCastWindow", L"MediaCast")) {
+            DWORD pid = 0;
+            GetWindowThreadProcessId(w, &pid);
+            AllowSetForegroundWindow(pid);
+            PostMessageW(w, WM_SHOWME, 0, 0);
+        }
         return 0;
     }
     WSADATA wd;
@@ -1013,6 +1322,12 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
     hwnd = CreateWindowExW(WS_EX_ACCEPTFILES, wc.lpszClassName, testBox ? L"MediaCast (test)" : L"MediaCast", WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
                            CW_USEDEFAULT, CW_USEDEFAULT, 100, 100, nullptr, nullptr, inst, nullptr);
     if (!hwnd) return 1;
+    wc.style = CS_DROPSHADOW;
+    wc.lpfnWndProc = miniProc;
+    wc.lpszClassName = L"MediaCastMini";
+    RegisterClassExW(&wc);
+    miniWnd = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST, wc.lpszClassName, L"MediaCast mini player", WS_POPUP, 0, 0, 10, 10, nullptr, nullptr, inst, nullptr);
+    if (!miniWnd) return 1;
     scale = GetDpiForWindow(hwnd) / 96.f;
     edit = CreateWindowExW(0, L"EDIT", L"", WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL, 0, 0, 10, 10, hwnd, nullptr, inst, nullptr);
     SendMessageW(edit, EM_LIMITTEXT, 32767, 0);
@@ -1032,6 +1347,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
     else SetWindowPos(hwnd, nullptr, 0, 0, (int)(1000 * scale), (int)(680 * scale), SWP_NOZORDER | SWP_NOMOVE);
     SetWindowPos(hwnd, nullptr, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_FRAMECHANGED);   // apply our title bar
     placeEdit();
+    addTray();
     ShowWindow(hwnd, show);
     SetFocus(hwnd);
     if (engine.remote().on && !remote.start(testBox)) showToast(L"Could not start the phone remote", Tone::Error);

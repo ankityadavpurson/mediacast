@@ -23,7 +23,9 @@ u.PostMessageW(h, 0x100, 0x28, 0); u.PostMessageW(h, 0x100, 0x0D, 0); time.sleep
 m = re.search(r"<TrackURI>http://127.0.0.1:(\d+)(/media\S+?)</", box("GetPositionInfo"))
 s = socket.create_connection(("127.0.0.1", int(m[1]))); s.sendall(f"GET {m[2]} HTTP/1.1\r\nHost: x\r\n\r\n".encode())
 print("stream started:", s.recv(12)); box("Pause"); time.sleep(2.5)                        # connected, no longer reading
-u.PostMessageW(h, 0x10, 0, 0); time.sleep(.7)
+u.PostMessageW(h, 0x10, 0, 0); time.sleep(.7)                                             # X only hides it...
+assert p.poll() is None and not u.IsWindowVisible(W.HWND(h)), "X should hide the window, not quit"
+u.PostMessageW(h, 0x111, 102, 0); time.sleep(.7)                                          # ...Exit in the tray menu quits
 for w, t in windows(p.pid):
     if t == "Close MediaCast?": u.PostMessageW(w, 0x111, 1, 0); print("close confirmed")
 t0 = time.time()

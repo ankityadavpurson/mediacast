@@ -96,6 +96,7 @@ private:
     void needBox();
     void playbackCommand(const char* action, const std::string& args, const char* wanted = "");
     bool seekable();
+    bool ignoredStop();
     void updateDetails();
     std::string tvState(const std::string& positionInfo = "");
 

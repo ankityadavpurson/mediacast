@@ -30,6 +30,8 @@ public:
     void setLastDir(const std::wstring& d);
     bool showNerd();
     void setShowNerd(bool on);
+    bool trayHint();
+    void setTrayHint();
     bool showRemaining();
     void setShowRemaining(bool on);
     std::string theme();

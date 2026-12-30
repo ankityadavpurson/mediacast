@@ -25,6 +25,7 @@ struct Settings {
     std::string  selected;              // id of the TV the window controls
     std::string  theme;                 // "light", "dark" or empty to follow Windows
     bool showRemaining = false, showNerd = false;
+    bool trayHint = false;              // has been told that closing the window leaves it running
     int  x = CW_USEDEFAULT, y = CW_USEDEFAULT, w = 0, h = 0;   // window, in pixels
     RemoteConfig remote;
     std::map<std::wstring, ResumePoint> resume;

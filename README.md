@@ -32,6 +32,17 @@ Each phone picks its own TV too. The same film in step on two TVs is not possibl
 
 Drop files or a folder on the window to cast them, or on "Up next" to queue them.
 
+## Closing to the tray
+
+**X** hides the window and the film keeps playing. MediaCast stays as an icon beside the clock (perhaps under the ^ arrow;
+drag it out to keep it in sight).
+
+- Click the icon for a mini player: seek, play, skip, volume. The playback keys above work in it, and Esc closes it.
+- Right-click it for **Open MediaCast** and **Exit**. Exit is what quits, after asking if a TV is playing from this PC.
+- Starting MediaCast again also brings the window back.
+
+Hovering over its taskbar button shows back 15 seconds, play / pause and forward 15 seconds.
+
 ## Phone remote
 
 Click **Phone remote**, switch it on and scan the QR code with the phone's camera. It opens the page and signs in.
@@ -69,3 +80,4 @@ With its phone remote on, check the access rules (this ends with sign-in locked 
 
     python tests\remote_test.py 8180 <pin> <full path of a media file>
 Never point it at port 8180, which the real app uses. `tests\two_tvs_test.py` does the same for two TVs.
+`tests\tray_test.py` checks the tray icon, mini player and taskbar buttons.
