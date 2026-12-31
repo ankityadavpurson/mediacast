@@ -43,7 +43,7 @@ int main() {
 
     auto ip = [](const char* s) { in_addr a; inet_pton(AF_INET, s, &a); return a; };
     CHECK(isHomeAddress(ip("192.168.1.9")) && isHomeAddress(ip("172.31.0.1")) && isHomeAddress(ip("127.0.0.1")));
-    CHECK(!isHomeAddress(ip("8.8.8.8")) && !isHomeAddress(ip("172.32.0.1")) && !isHomeAddress(ip("100.119.130.108")));
+    CHECK(!isHomeAddress(ip("8.8.8.8")) && !isHomeAddress(ip("172.32.0.1")) && !isHomeAddress(ip("100.64.0.1")));
     CHECK(isAddressHost("192.168.1.6:8180") && isAddressHost("localhost:8180") && !isAddressHost("evil.example:8180") && !isAddressHost(""));
     CHECK(isLocalPath(L"X:\\a") && !isLocalPath(L"\\\\srv\\share\\a") && !isLocalPath(L"\\\\?\\C:\\a") && !isLocalPath(L"X:"));
     auto form = parseForm("a=cast&t=X%3A%5CTom+%26+J%C3%A9%25.mp4&v=&bad=%zz");

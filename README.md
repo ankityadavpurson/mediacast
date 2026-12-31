@@ -11,6 +11,9 @@ It writes two files beside itself: `mediacast.ini` (settings, resume points) and
 Windows asks once to allow network access. Allow it, or the TV cannot fetch files from this PC.
 It asks again if the exe moves.
 
+A splash screen covers the window for about a second while the folder opens and the TV is found, at most 2.5 seconds if
+the TV is off. Any key or click ends it.
+
 ## Several TVs
 
 Click the TV's name (or press T) to see every TV and pick one. Each keeps its own film, queue, volume and
@@ -29,6 +32,10 @@ Each phone picks its own TV too. The same film in step on two TVs is not possibl
 | + / - / M | Volume / mute |
 | Up / Down / Enter / Backspace | Move in the file list / open or cast / folder up |
 | Ctrl+V | Paste a path or link |
+
+While a film from MediaCast is playing or paused, the PC's own volume and mute keys control the chosen TV, from any
+program and with the window hidden. The PC's volume stays put. Hold Ctrl with them to change the PC instead.
+When the film stops they go back to the PC.
 
 Drop files or a folder on the window to cast them, or on "Up next" to queue them.
 
@@ -54,6 +61,23 @@ The phone stays signed in until you choose **New PIN**. It is off until you swit
 - A signed-in phone can control playback and see folder and media file names on this PC. It cannot download files.
 - After 5 wrong PINs, signing in pauses for a minute, then longer each time.
 - The page is plain HTTP, so use it only on Wi-Fi you trust.
+
+## Releases
+
+Finished versions are on the [releases page](https://github.com/ankityadavpurson/mediacast/releases). The version is shown in the
+title bar and in the exe's properties. It is written once, in `CMakeLists.txt`, and the release workflow changes it.
+
+Each push to `main` makes a release, numbered from the commit messages since the last one:
+
+| Commit starts with | Version |
+|---|---|
+| `feat!:` or any `type!:`, or has a `BREAKING CHANGE:` footer | 2.0.0 |
+| `feat:` | 1.1.0 |
+| `fix:` or anything else | 1.0.1 |
+| only `docs:` `chore:` `ci:` `test:` `build:` | no release |
+
+Notes come from "Unreleased" in `CHANGELOG.md`, or from the commits if that is empty. To choose a version, and for the very
+first release, run **Release** by hand on the Actions tab.
 
 ## Build
 
@@ -81,4 +105,9 @@ With its phone remote on, check the access rules (this ends with sign-in locked 
 
     python tests\remote_test.py 8180 <pin> <full path of a media file>
 Never point it at port 8180, which the real app uses. `tests\two_tvs_test.py` does the same for two TVs.
+`tests\smoke_test.py` checks that a built exe opens, and `tests\release_test.py` checks the version rules.
 `tests\tray_test.py` checks the tray icon, mini player and taskbar buttons.
+
+## Licence
+
+[MIT](LICENSE)

@@ -1,0 +1,122 @@
+name: Release
+
+# After https://post.ankityadav.net.in/stop-cutting-releases-by-hand-a-versioning-pipeline-that-refuses-to-guess/
+#
+# Every push to main is released, with the version worked out from the commits since the last v* tag:
+#   major  "type!:" or a "BREAKING CHANGE:" footer
+#   minor  feat:
+#   patch  anything else
+#   none   only docs: chore: ci: test: build:
+# Run it by hand to choose the version. The first release has to be made that way.
+#
+# Everything that can be undone comes first: the exe is built and run before the tag exists.
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Version such as 1.2.0 (empty = work it out)'
+        required: false
+        type: string
+      bump:
+        description: 'How to work it out when the version is empty'
+        default: auto
+        type: choice
+        options: [auto, major, minor, patch]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release
+  cancel-in-progress: false      # wait in line; a release stopped halfway is worse than a slow one
+
+jobs:
+  version:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      value: ${{ steps.version.outputs.value }}
+      latest: ${{ steps.version.outputs.latest }}
+      sha: ${{ steps.version.outputs.sha }}
+    steps:
+      # main as it is now, not as it was when this run joined the queue: an earlier run may have released since.
+      - uses: actions/checkout@v7
+        with: { ref: main, fetch-depth: 0, fetch-tags: true }
+      - run: python3 tests/release_test.py
+      - id: version
+        env:
+          EXPLICIT: ${{ inputs.version }}
+          BUMP: ${{ inputs.bump }}
+        run: |
+          python3 tools/release.py next > next.txt
+          cat next.txt >> "$GITHUB_OUTPUT"
+          echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          V=$(sed -n 's/^value=//p' next.txt)
+          if [ -n "$V" ]; then echo "## Releasing v$V" >> "$GITHUB_STEP_SUMMARY"
+          else echo "::notice::Nothing to release. (The first release is made by running this workflow by hand with a version.)"; fi
+
+  release:
+    needs: version
+    if: needs.version.outputs.value != ''
+    runs-on: windows-latest
+    timeout-minutes: 30
+    permissions:
+      contents: write
+    defaults:
+      run:
+        shell: bash
+    env:
+      V: ${{ needs.version.outputs.value }}
+      LATEST: ${{ needs.version.outputs.latest }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v7
+        with: { ref: '${{ needs.version.outputs.sha }}', fetch-depth: 0, fetch-tags: true }
+      - name: Write the version and changelog
+        run: python tools/release.py prepare "$V" "$LATEST" "$GITHUB_REPOSITORY" "$RUNNER_TEMP/notes.md"
+      - name: Build and run the unit tests
+        shell: cmd
+        run: .\build.cmd
+      - name: Run the exe that will be shipped
+        run: python tests/smoke_test.py dist/MediaCast.exe "$V"
+      - name: Checksum
+        run: cd dist && sha256sum --text MediaCast.exe > MediaCast.exe.sha256 && cat MediaCast.exe.sha256
+      - name: Keep a copy, in case attaching it fails below
+        uses: actions/upload-artifact@v7
+        with: { name: MediaCast, path: dist/MediaCast.exe*, if-no-files-found: error }
+
+      # From here on it is public. --atomic: main and the tag land together or not at all,
+      # so if main has moved meanwhile this fails clean and can be run again.
+      - name: Commit, tag and push
+        run: |
+          git config user.name  "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add CMakeLists.txt CHANGELOG.md
+          git commit -m "chore(release): v$V"
+          git tag "v$V"
+          git push --atomic origin HEAD:refs/heads/main "refs/tags/v$V"
+
+      # The page first, without files, so that a failed upload cannot leave it an invisible draft.
+      - name: Publish the release, then attach the files
+        run: |
+          try() {
+            for n in 1 2 3 4 5; do
+              [ "$n" -gt 1 ] && export GH_DEBUG=api
+              if "$@"; then unset GH_DEBUG; return 0; fi
+              [ "$n" -lt 5 ] && sleep $((n * 15))
+            done
+            unset GH_DEBUG; return 1
+          }
+          page() { gh release view "v$V" >/dev/null 2>&1 || gh release create "v$V" --verify-tag --title "v$V" --notes-file "$RUNNER_TEMP/notes.md"; }
+          if try page && try gh release upload "v$V" dist/MediaCast.exe dist/MediaCast.exe.sha256 --clobber; then exit 0; fi
+          {
+            echo "### v$V is tagged, but its release page or files are missing"
+            echo "Download the MediaCast artifact from this run, unzip it, then:"
+            echo "    gh release create v$V --verify-tag --title v$V --generate-notes   # if there is no page"
+            echo "    gh release upload v$V MediaCast.exe MediaCast.exe.sha256 --clobber"
+          } >> "$GITHUB_STEP_SUMMARY"
+          echo "::error::Could not finish the release page. The run summary says how to do it by hand."
+          exit 1
