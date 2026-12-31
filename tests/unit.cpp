@@ -3,6 +3,7 @@
 #include "../src/qr.h"
 #include "../src/remote.h"
 #include "../src/settings.h"
+#include "../src/update.h"
 #include "../src/util.h"
 #include <cstdio>
 static int bad = 0;
@@ -52,7 +53,12 @@ int main() {
 
     CHECK(qrCode("http://192.168.100.100:8189/#123456").size() == 29 && qrCode(std::string(42, 'x')).size() == 29 && qrCode(std::string(43, 'x')).empty());
 
+    CHECK(versionInTag("https://github.com/o/r/releases/tag/v1.10.0") == "1.10.0");
+    for (auto v : {"https://github.com/o/r/releases", "/releases/tag/v1.2", "/releases/tag/v1.2.3-rc1", "/releases/tag/v1.2.3.4", "/releases/tag/v1..3", "/releases/tag/v", "/releases/tag/v1.2.99999999999", ""}) CHECK(versionInTag(v).empty());
+    CHECK(isNewer("1.10.0", "1.9.9") && isNewer("2.0.0", "1.99.99") && !isNewer("1.0.0", "1.0.0") && !isNewer("1.9.0", "1.10.0") && !isNewer("", "1.0.0"));
+
     Settings a, b;
+    a.checkUpdates = false; a.skipUpdate = "1.2.3";
     a.remote = {true, "012345", {std::string(32, 'a'), std::string(32, 'b')}};
     std::wstring hindi = L"X:\\\x092B\x093F\x0932\x094D\x092E = 1.mkv", f = exeDir() + L"\\unit-test.ini";
     a.lastDir = L"X:\\a=b"; a.theme = "light"; a.selected = "uuid:2"; a.tvs = {{"uuid:1", "Jio", "http://1/d.xml", "http://x/media?t=1", hindi, false}, {"uuid:2", "Bed\troom", "http://2/d.xml"}}; a.showRemaining = a.showNerd = a.trayHint = true; a.x = -5; a.y = 6; a.w = 700; a.h = 800;
@@ -62,7 +68,7 @@ int main() {
     CHECK(a.resume.size() == 1 && a.save(f));
     b.load(f);
     DeleteFileW(f.c_str());
-    CHECK(b.selected == "uuid:2" && b.tvs.size() == 2 && b.tv("uuid:1")->lastTarget == hindi && !b.tv("uuid:1")->autoNext && b.tv("uuid:2")->name == "Bed room" && b.tv("uuid:2")->autoNext && !b.tv("x") && b.showRemaining && b.showNerd && b.trayHint && b.theme == "light" && b.remote.on && b.remote.pin == "012345" && b.remote.sessions == a.remote.sessions);
+    CHECK(b.selected == "uuid:2" && b.tvs.size() == 2 && b.tv("uuid:1")->lastTarget == hindi && !b.tv("uuid:1")->autoNext && b.tv("uuid:2")->name == "Bed room" && b.tv("uuid:2")->autoNext && !b.tv("x") && b.showRemaining && b.showNerd && b.trayHint && b.theme == "light" && b.remote.on && b.remote.pin == "012345" && b.remote.sessions == a.remote.sessions && !b.checkUpdates && b.skipUpdate == "1.2.3");
     CHECK(b.lastDir == a.lastDir && b.x == -5 && b.h == 800 && b.resume.count(hindi) && b.resume[hindi].pos == 600);
     {   // settings written before several TVs were supported
         FILE* o = _wfopen(f.c_str(), L"wb");
@@ -71,7 +77,7 @@ int main() {
         Settings old;
         old.load(f);
         DeleteFileW(f.c_str());
-        CHECK(old.tvs.size() == 1 && old.tvs[0].location == "http://1/d.xml" && old.tvs[0].lastTarget == L"X:\\a.mp4" && !old.tvs[0].autoNext);
+        CHECK(old.tvs.size() == 1 && old.tvs[0].location == "http://1/d.xml" && old.tvs[0].lastTarget == L"X:\\a.mp4" && !old.tvs[0].autoNext && old.checkUpdates);
     }
     puts(bad ? "FAILED" : "all unit checks passed");
     return bad != 0;

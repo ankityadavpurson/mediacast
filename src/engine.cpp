@@ -149,6 +149,9 @@ std::wstring Engine::lastDir() { return store_.with([](Settings& s) { return s.l
 void Engine::setLastDir(const std::wstring& d) { store_.with([&](Settings& s) { s.lastDir = d; }); saveSoon(); }
 bool Engine::trayHint() { return store_.with([](Settings& s) { return s.trayHint; }); }
 void Engine::setTrayHint() { store_.with([](Settings& s) { s.trayHint = true; }); saveSoon(); }
+bool Engine::checkUpdates() { return store_.with([](Settings& s) { return s.checkUpdates; }); }
+std::string Engine::skippedUpdate() { return store_.with([](Settings& s) { return s.skipUpdate; }); }
+void Engine::skipUpdate(const std::string& v) { store_.with([&](Settings& s) { s.skipUpdate = v; }); saveSoon(); }
 bool Engine::showNerd() { return store_.with([](Settings& s) { return s.showNerd; }); }
 void Engine::setShowNerd(bool on) { store_.with([&](Settings& s) { s.showNerd = on; }); saveSoon(); }
 bool Engine::showRemaining() { return store_.with([](Settings& s) { return s.showRemaining; }); }

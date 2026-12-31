@@ -51,6 +51,14 @@ drag it out to keep it in sight).
 
 Hovering over its taskbar button shows back 15 seconds, play / pause and forward 15 seconds.
 
+## Updates
+
+When a newer version is out, a banner under the TV's name says so. **Download** opens its page in the browser; to update, choose
+**Exit** in the tray menu and replace the exe. The **X** hides the banner until the version after that one.
+
+MediaCast asks GitHub for the newest version number shortly after it starts, then once a day. It sends nothing about you or
+your files. To turn this off, exit MediaCast and set `check_updates=0` in `mediacast.ini`.
+
 ## Phone remote
 
 Click **Phone remote**, switch it on and scan the QR code with the phone's camera. It opens the page and signs in.
@@ -93,6 +101,7 @@ Needs Microsoft C++ Build Tools 2022 (C++ workload). Run `build.cmd`; the result
 - `src/browser` lists folders in the background; `src/main` is the window
 - `src/qr` draws the QR code
 - `src/remote` and `res/remote.html` are the phone remote
+- `src/update` asks GitHub for the newest version
 - `src/cli` is a command-line test tool
 
 ## Test without a TV
@@ -106,6 +115,7 @@ With its phone remote on, check the access rules (this ends with sign-in locked 
     python tests\remote_test.py 8180 <pin> <full path of a media file>
 Never point it at port 8180, which the real app uses. `tests\two_tvs_test.py` does the same for two TVs.
 `tests\smoke_test.py` checks that a built exe opens, and `tests\release_test.py` checks the version rules.
+`tests\update_test.py` checks the update banner against a pretend GitHub.
 `tests\tray_test.py` checks the tray icon, mini player and taskbar buttons.
 
 ## Licence

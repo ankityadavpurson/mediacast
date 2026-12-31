@@ -4,6 +4,9 @@ Notes for the next release go under Unreleased; the release workflow moves them.
 
 ## [Unreleased]
 
+### Added
+- A banner when a newer version is out, with a link to it
+
 ## [1.0.0] - 2026-12-31
 
 ### Added
