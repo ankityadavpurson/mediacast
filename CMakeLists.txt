@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.20)
 # The only place the version is written. The release workflow changes it.
-project(MediaCast VERSION 1.0.0 LANGUAGES CXX RC)
+project(MediaCast VERSION 1.1.0 LANGUAGES CXX RC)
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 # Runtime built in, so the exe needs nothing installed.
