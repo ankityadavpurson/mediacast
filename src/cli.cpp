@@ -2,6 +2,7 @@
 #include "engine.h"
 #include "probe.h"
 #include "util.h"
+#include "version.h"
 #include <cstdio>
 
 int wmain(int argc, wchar_t** argv) {
@@ -11,8 +12,9 @@ int wmain(int argc, wchar_t** argv) {
     std::vector<std::wstring> a(argv + 1, argv + argc);
     std::string box;
     if (a.size() >= 2 && a[0] == L"--box") { box = toUtf8(a[1]); a.erase(a.begin(), a.begin() + 2); }
+    if (a.size() == 1 && a[0] == L"--version") { puts(APP_VERSION); return 0; }
     if (a.empty()) {
-        puts("mediacast-cli [--box <description url>] discover | status | probe <file> | cast <file>...");
+        puts("mediacast-cli [--box <description url>] --version | discover | status | probe <file> | cast <file>...");
         return 2;
     }
     if (a[0] == L"discover") {

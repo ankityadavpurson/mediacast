@@ -62,6 +62,23 @@ The phone stays signed in until you choose **New PIN**. It is off until you swit
 - After 5 wrong PINs, signing in pauses for a minute, then longer each time.
 - The page is plain HTTP, so use it only on Wi-Fi you trust.
 
+## Releases
+
+Finished versions are on the [releases page](https://github.com/ankityadavpurson/mediacast/releases). The version is shown in the
+title bar and in the exe's properties. It is written once, in `CMakeLists.txt`, and the release workflow changes it.
+
+Each push to `main` makes a release, numbered from the commit messages since the last one:
+
+| Commit starts with | Version |
+|---|---|
+| `feat!:` or any `type!:`, or has a `BREAKING CHANGE:` footer | 2.0.0 |
+| `feat:` | 1.1.0 |
+| `fix:` or anything else | 1.0.1 |
+| only `docs:` `chore:` `ci:` `test:` `build:` | no release |
+
+Notes come from "Unreleased" in `CHANGELOG.md`, or from the commits if that is empty. To choose a version, and for the very
+first release, run **Release** by hand on the Actions tab.
+
 ## Build
 
 Needs Microsoft C++ Build Tools 2022 (C++ workload). Run `build.cmd`; the result is `dist\MediaCast.exe`.
@@ -88,4 +105,9 @@ With its phone remote on, check the access rules (this ends with sign-in locked 
 
     python tests\remote_test.py 8180 <pin> <full path of a media file>
 Never point it at port 8180, which the real app uses. `tests\two_tvs_test.py` does the same for two TVs.
+`tests\smoke_test.py` checks that a built exe opens, and `tests\release_test.py` checks the version rules.
 `tests\tray_test.py` checks the tray icon, mini player and taskbar buttons.
+
+## Licence
+
+[MIT](LICENSE)

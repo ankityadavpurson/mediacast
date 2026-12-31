@@ -4,6 +4,7 @@
 #include "qr.h"
 #include "remote.h"
 #include "util.h"
+#include "version.h"
 #include <commctrl.h>
 #include <d2d1.h>
 #include <dwmapi.h>
@@ -293,6 +294,7 @@ void paintSplash(float W, float H) {
     text(L"MediaCast", rc(0, y + 62, W, 36), 24, T.text, Center | Bold);
     text(loading ? L"Opening your files\x2026" : S.online ? L"Connected to " + S.device : S.searching ? L"Looking for your TV\x2026" : L"TV not reachable",
          rc(0, y + 100, W, 24), 13, T.muted, Center);
+    text(toWide(APP_VERSION), rc(0, H - 40, W, 20), 11, T.muted, Center);
     if (!animations) return;
     float t = (GetTickCount64() - splashStart) / 1000.f, x = mid - 80 + 56 * (1 - std::cos(t * 4));   // a 48 wide piece sliding along 160
     fill(rc(mid - 80, y + 142, 160, 2), T.line);
@@ -305,7 +307,9 @@ void paintTitle(float W) {
     fill(rc(0, 0, W, kTitle), T.bg);
     UINT c = windowActive ? T.text : T.muted;
     drawLogo(logo, kLogo, 20, kTitle / 2, windowActive ? 1 : .6f);
-    text(testBox ? L"MediaCast (test)" : L"MediaCast", rc(48, 0, 220, kTitle), 13, c);
+    std::wstring name = testBox ? L"MediaCast (test)" : L"MediaCast";
+    text(name, rc(48, 0, 220, kTitle), 13, c);
+    text(toWide(APP_VERSION), rc(56 + textWidth(name, 13, Left), 0, 100, kTitle), 11, T.muted);
     const std::pair<WPARAM, const wchar_t*> buttons[] = {
         {HTMINBUTTON, L"\xE921"}, {HTMAXBUTTON, IsZoomed(hwnd) ? L"\xE923" : L"\xE922"}, {HTCLOSE, L"\xE8BB"}};
     for (int i = 0; i < 3; i++) {

@@ -1,10 +1,11 @@
 #include <winver.h>
+#include "version.h"
 1 ICON "app.ico"
 1 24 "app.manifest"
 2 10 "remote.html"
 1 VERSIONINFO
-FILEVERSION 1,0,0,0
-PRODUCTVERSION 1,0,0,0
+FILEVERSION APP_VERSION_NUMBERS
+PRODUCTVERSION APP_VERSION_NUMBERS
 FILEOS 0x40004
 FILETYPE 1
 BEGIN
@@ -14,8 +15,8 @@ BEGIN
     BEGIN
       VALUE "FileDescription", "MediaCast"
       VALUE "ProductName", "MediaCast"
-      VALUE "FileVersion", "1.0.0"
-      VALUE "ProductVersion", "1.0.0"
+      VALUE "FileVersion", APP_VERSION
+      VALUE "ProductVersion", APP_VERSION
     END
   END
   BLOCK "VarFileInfo"
