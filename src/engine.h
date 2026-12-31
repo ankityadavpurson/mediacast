@@ -32,6 +32,9 @@ public:
     void setShowNerd(bool on);
     bool trayHint();
     void setTrayHint();
+    bool checkUpdates();
+    std::string skippedUpdate();
+    void skipUpdate(const std::string& version);
     bool showRemaining();
     void setShowRemaining(bool on);
     std::string theme();

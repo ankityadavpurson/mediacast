@@ -33,3 +33,4 @@ jobs:
         shell: cmd
         run: .\build.cmd
       - run: python tests/smoke_test.py dist/MediaCast.exe "$(python tools/release.py current)"
+      - run: python tests/update_test.py dist/MediaCast.exe

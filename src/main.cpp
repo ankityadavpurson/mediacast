@@ -3,6 +3,7 @@
 #include "browser.h"
 #include "qr.h"
 #include "remote.h"
+#include "update.h"
 #include "util.h"
 #include "version.h"
 #include <commctrl.h>
@@ -19,13 +20,13 @@
 using Microsoft::WRL::ComPtr;
 
 namespace {
-enum : UINT { WM_ENGINE = WM_APP + 1, WM_TOAST, WM_LISTING, WM_FILES, WM_TRAY, WM_SHOWME };
+enum : UINT { WM_ENGINE = WM_APP + 1, WM_TOAST, WM_LISTING, WM_FILES, WM_TRAY, WM_SHOWME, WM_UPDATE };
 enum Command { CmdOpen = 101, CmdExit, CmdBack, CmdPlay, CmdForward };   // tray menu and taskbar preview buttons
 enum Id { None, Reconnect, Back, Play, Stop, Forward, Next, SeekBar, TimeBtn, Mute, Volume, VolumeDown, VolumeUp, CastBtn, Up, Refresh,
           FileRow, FileAdd, FileScroll, QueueRow, QueueRemove, QueueClear, AutoNext,
           ThemeBtn, RemoteBtn, PanelBody, PanelClose, RemoteSwitch, RemoteNewPin, CopyUrl, CopyPin,
-          InfoBtn, NerdSwitch, DetailRow, PickerBtn, TvRow, TvForget, TvSearch, OpenApp };
-constexpr UINT_PTR kToastTimer = 1, kHoldTimer = 2, kBusyTimer = 3, kSplashTimer = 4;
+          InfoBtn, NerdSwitch, DetailRow, PickerBtn, TvRow, TvForget, TvSearch, OpenApp, UpdateGet, UpdateSkip };
+constexpr UINT_PTR kToastTimer = 1, kHoldTimer = 2, kBusyTimer = 3, kSplashTimer = 4, kUpdateTimer = 5;
 
 // Colours from Xedonium's styles.css (its --color-app-* and --color-status-* tokens).
 struct Theme { UINT bg, card, line, text, muted, soft, strong, hover, success, warning, danger, dangerText, warnText, successSolid, warnSolid, dangerSolid; };
@@ -44,6 +45,7 @@ constexpr float kIcon = 32;             // icon buttons inside a row, whose glyp
 constexpr float kHead = 48;             // card headers, footers and toolbars
 constexpr float kRowH = 40, kQueueRowH = 40;
 constexpr float kBarH = 64;             // app bar
+constexpr float kBannerH = 48;          // under the app bar, when there is a new version
 constexpr float kTextX = 48;            // text after a leading icon or number
 constexpr float kIconInset = 12;        // from a card's edge to a kIcon button
 
@@ -66,6 +68,7 @@ Browser browser;
 RemoteServer remote(engine);
 enum class Panel { None, Remote, Tv, Picker } panel = Panel::None;
 bool testBox = false, showNerd = false;
+std::string updateFrom = kLatestRelease, update;   // where to ask, and the newer version there is, if any
 Snapshot S;                           // the TV in view
 std::vector<TvInfo> TVs;              // all of them
 int pickerRow = 0;                    // chosen with the arrow keys
@@ -174,7 +177,7 @@ struct Layout { D2D1_RECT_F player, queue, cast, field; };
 Layout layout() {
     RECT c;
     GetClientRect(hwnd, &c);
-    float W = c.right / scale, H = c.bottom / scale - kTitle, top = kBarH + kPad, w = std::round((W - 2 * kPad - kGap) / 2);
+    float W = c.right / scale, H = c.bottom / scale - kTitle, top = kBarH + (update.empty() ? 0 : kBannerH) + kPad, w = std::round((W - 2 * kPad - kGap) / 2);
     Layout l;
     l.player = rc(kPad, top, w, kPlayerH);
     float q = l.player.bottom + kGap;
@@ -361,6 +364,18 @@ void paintBar(float W) {
         label(L"Phone remote", {phone.left + 34, y, phone.right - 8, y + kCtl}, 12, T.text);
     }
     button(theme, ThemeBtn, dark ? L"\xE708" : L"\xE706", 16, Icon);
+}
+
+void paintBanner(float W) {
+    fill(rc(0, kBarH, W, kBannerH), T.card);
+    fill(rc(0, kBarH, 4, kBannerH), 0x0ea5e9);
+    line(0, W, kBarH + kBannerH - 1);
+    float y = kBarH + (kBannerH - kIcon) / 2;
+    auto skip = rc(W - kPad - kIcon, y, kIcon, kIcon), get = rc(skip.left - 8 - 112, y, 112, kIcon);
+    text(L"\xE896", rc(kPad, kBarH, 16, kBannerH), 16, 0x0ea5e9, Icon | Center);
+    text(L"MediaCast " + toWide(update) + L" is available. You have " + toWide(APP_VERSION) + L".", {kTextX, kBarH, get.left - kGap, kBarH + kBannerH - 1}, 13, T.text);
+    button(get, UpdateGet, L"Download", 12, Label, true);
+    smallIcon(skip, UpdateSkip, 0, L"\xE711");
 }
 
 void paintPlayer(D2D1_RECT_F r, bool compact = false) {   // compact = the mini player, headed by the TV's name
@@ -700,6 +715,7 @@ void paintMain() {
     rt->SetTransform(D2D1::Matrix3x2F::Translation(0, kTitle));
     if (!splash || splashEnd) {
         paintBar(W);
+        if (!update.empty()) paintBanner(W);
         paintPlayer(l.player);
         paintQueue(l.queue);
         paintCast(l.cast, l.field);
@@ -962,6 +978,29 @@ void toggleRemote() {
     redraw();
 }
 
+// Asks on another thread; the answer comes back as WM_UPDATE.
+void checkForUpdate() {
+    std::thread([] { PostMessageW(hwnd, WM_UPDATE, 0, (LPARAM) new std::string(latestVersion(updateFrom))); }).detach();
+}
+void setUpdate(const std::string& v) {
+    if (v == update) return;
+    update = v;
+    placeEdit();   // the banner moves what is below it
+    redraw();
+}
+void gotUpdate(const std::string& latest) {
+    // The app can stay beside the clock for weeks, so look again: daily, or in an hour if there was no answer.
+    SetTimer(hwnd, kUpdateTimer, latest.empty() ? 3600'000 : 24 * 3600'000, nullptr);
+    if (latest == update || !isNewer(latest, APP_VERSION) || latest == engine.skippedUpdate()) return;
+    logLine("update: " + latest + " is available");
+    setUpdate(latest);
+}
+void openDownload() {
+    logLine("update: opening the download page");
+    if (testBox) return;
+    if ((INT_PTR)ShellExecuteW(hwnd, L"open", toWide(kLatestRelease).c_str(), nullptr, nullptr, SW_SHOWNORMAL) <= 32) showToast(L"Could not open the browser", Tone::Error);
+}
+
 void hideMini() {
     if (GetCapture() == miniWnd) ReleaseCapture();
     ShowWindow(miniWnd, SW_HIDE);
@@ -1079,6 +1118,8 @@ void click(const Hot& h) {
         case QueueClear: engine.tv()->clearQueue(); break;
         case AutoNext: engine.tv()->setAutoNext(!S.autoNext); break;
         case OpenApp: showMain(); break;
+        case UpdateGet: openDownload(); break;
+        case UpdateSkip: engine.skipUpdate(update); setUpdate(""); break;
         default: break;
     }
 }
@@ -1386,6 +1427,7 @@ LRESULT CALLBACK wndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
         else nudgeVolume(w == VK_VOLUME_UP ? VolumeUp : VolumeDown);
         return 0;
     case WM_TOAST: { std::unique_ptr<std::wstring> s((std::wstring*)l); showToast(*s, (Tone)w); return 0; }
+    case WM_UPDATE: gotUpdate(*std::unique_ptr<std::string>((std::string*)l)); return 0;
     case WM_LISTING: {
         std::unique_ptr<Listing> n((Listing*)l);
         L = std::move(*n);
@@ -1400,6 +1442,7 @@ LRESULT CALLBACK wndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
     }
     case WM_TIMER:
         if (w == kSplashTimer) splashTick();
+        if (w == kUpdateTimer) { KillTimer(h, kUpdateTimer); checkForUpdate(); }
         if (w == kHoldTimer) {
             if (hover.id == pressed.id) nudgeVolume(pressed.id);   // pauses while the pointer is off the button
             SetTimer(h, kHoldTimer, 90, nullptr);
@@ -1441,6 +1484,8 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
     int argc;
     wchar_t** argv = CommandLineToArgvW(GetCommandLineW(), &argc);
     if (argc >= 3 && !wcscmp(argv[1], L"--box")) box = toUtf8(argv[2]);
+    bool pretend = argc >= 5 && !box.empty() && !wcscmp(argv[3], L"--update-from");   // a test copy asks nobody else
+    if (pretend) updateFrom = toUtf8(argv[4]);
     LocalFree(argv);
     testBox = !box.empty();   // may run beside the real app, and stays off the network
     CreateMutexW(nullptr, FALSE, L"MediaCastNative");
@@ -1514,6 +1559,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
     ShowWindow(hwnd, show);
     SetFocus(hwnd);
     if (engine.remote().on && !remote.start(testBox)) showToast(L"Could not start the phone remote", Tone::Error);
+    if ((!testBox || pretend) && engine.checkUpdates()) SetTimer(hwnd, kUpdateTimer, 2000, nullptr);   // after the first rush
     browser.start();
     browser.open(engine.lastDir());
 
