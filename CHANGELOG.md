@@ -4,6 +4,8 @@ Notes for the next release go under Unreleased; the release workflow moves them.
 
 ## [Unreleased]
 
+## [1.0.0] - 2026-12-31
+
 ### Added
 - Cast files, folders and links from a Windows PC to a DLNA TV box, with a queue, the next file in the folder and resume points
 - Several TVs, each with its own film, queue and volume
@@ -12,4 +14,5 @@ Notes for the next release go under Unreleased; the release workflow moves them.
 - The PC's volume keys control the TV while a film from MediaCast is on
 - The version is shown in the title bar, on the splash screen and in the exe's properties
 
-[Unreleased]: https://github.com/ankityadavpurson/mediacast/commits/main
+[Unreleased]: https://github.com/ankityadavpurson/mediacast/compare/v1.0.0...HEAD
+[1.0.0]: https://github.com/ankityadavpurson/mediacast/releases/tag/v1.0.0
